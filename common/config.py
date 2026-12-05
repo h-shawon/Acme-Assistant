@@ -7,6 +7,7 @@ explicitly, which makes every place a secret is used easy to find in review.
 """
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -50,6 +51,10 @@ class Settings(BaseSettings):
     # Extra JSON fields merged into every request body (e.g. DeepSeek's `thinking`).
     # pydantic-settings parses it as JSON at startup; bad JSON fails there.
     openai_compat_extra_body: dict[str, Any] | None = None
+
+    # Local data stores, relative to the project root (both git-ignored).
+    sqlite_path: Path = Path("data/acme.db")
+    chroma_path: Path = Path("chroma")
 
     # v2 only: HMAC keys. Optional here so v1 and unit tests run without them;
     # v2 code must refuse to start if they are missing.

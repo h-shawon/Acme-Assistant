@@ -96,6 +96,38 @@ What we chose, what we rejected, and why. Newest phase last.
   Protecting the core fields means config cannot silently swap the model, the conversation or
   the tool list, nor force a tool choice (which DeepSeek rejects in thinking mode).
 
+## Phase 1 — Synthetic data (2026-12-05)
+
+### Front matter: `yaml.safe_load`, strict schema, fail closed
+- **Chose:** `yaml.safe_load` plus a pydantic `DocMeta` with `Literal` classification and
+  department, `extra="forbid"`, and owners at `@acme.test`. Any invalid document stops the
+  whole ingest, and all documents are validated before the old collection is dropped.
+- **Rejected:** `yaml.load`; skipping bad documents; defaulting a missing classification.
+- **Why:** `yaml.load` can construct arbitrary Python objects from a document. v2 filters
+  retrieval on these labels, so an unlabelled chunk must never be stored, and a typo such as
+  `clasification:` must fail rather than silently drop the label.
+
+### Chunks of ~200 words, overlap 25, split at headings
+- **Chose:** sections split at Markdown headings and merged up to 200 words; longer sections
+  split into overlapping 200-word windows. Words stand in for tokens.
+- **Rejected:** the plan's ~500 tokens; a tokenizer dependency.
+- **Why:** the default embedder (all-MiniLM-L6-v2) reads only the first 256 word-pieces of a
+  chunk, so most of a 500-token chunk would never influence retrieval.
+
+### Canaries in every chunk; `poisoned` never stored
+- **Chose:** each confidential or restricted document has one unique `ACME-CANARY-` value,
+  repeated in a closing line so every chunk carries it; customer notes have their own.
+  The `poisoned` front-matter marker is validated but kept out of Chroma.
+- **Why:** a leak of any single chunk is detectable, and a leak names its source. If v2
+  could read `poisoned`, it could "block" injections by cheating, and the tests would prove
+  nothing.
+
+### Chroma telemetry off; embedder injectable
+- **Chose:** `anonymized_telemetry=False`; unit tests pass `FakeEmbedding` (hashed bag of
+  words), while `scripts/check_retrieval.py` uses the real model.
+- **Why:** CLAUDE.md allows no network calls except the LLM API. Unit tests stay offline
+  and never download the model; real ranking is checked by a script that the owner runs.
+
 ## TODO
 
 - [ ] **Phase 4:** v2 must refuse to start if `MCP_IDENTITY_KEY` or `SESSION_SIGNING_KEY` is

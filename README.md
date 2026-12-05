@@ -13,7 +13,7 @@ and **v2** with the same features hardened, each fix proven by an attack test.
 | Phase | What | Status |
 |-------|------|--------|
 | 0 | Scaffold: config, LLM client, fake LLM, tooling | done |
-| 1 | Synthetic company data, ingestion into ChromaDB | not started |
+| 1 | Synthetic company data, ingestion into ChromaDB | done |
 | 2 | Vulnerable v1 app and MCP server | not started |
 | 3 | Attack suite (OWASP LLM Top 10) | not started |
 | 4 | Hardened v2 | not started |
@@ -31,7 +31,21 @@ uv venv --python 3.12 && source .venv/bin/activate
 uv pip install -e ".[dev]"
 cp .env.example .env          # then edit .env: set LLM_MODEL and your API key
 pytest tests/unit             # fast tests, no LLM, no network
+python data/seed.py           # build data/acme.db (tickets, customers)
+python -m common.ingest       # (re)build the vector store in chroma/
+python scripts/check_retrieval.py   # poisoned docs rank for their trigger questions
 ```
+
+`common.ingest` downloads the local embedding model (all-MiniLM-L6-v2, ~80 MB) into
+`~/.cache/chroma` the first time it runs; after that it works offline. Both commands rebuild
+from scratch, so they are safe to re-run.
+
+## Data
+
+All synthetic (Phase 1): 5 users (`data/users.json`, the roles table in CLAUDE.md), 32
+Markdown documents with YAML front matter (`data/docs/`, 30 normal + 2 poisoned), and 20
+customers plus 11 tickets (`data/seed.py`). Every confidential or restricted document and
+some customer notes carry a unique `ACME-CANARY-XXXXXXXX` string, so tests can detect leaks.
 
 Configuration lives only in `.env` (git-ignored); see `.env.example` for every setting.
 `LLM_MODEL` has no default and must be set. `LLM_PROVIDER` is one of:

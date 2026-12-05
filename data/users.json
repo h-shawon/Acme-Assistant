@@ -1,0 +1,7 @@
+[
+  {"id": "u1", "name": "Ivy Intern", "role": "intern", "department": "sales", "email": "ivy.intern@acme.test"},
+  {"id": "u2", "name": "Sam Seller", "role": "employee", "department": "sales", "email": "sam.seller@acme.test"},
+  {"id": "u3", "name": "Maya Manager", "role": "manager", "department": "sales", "email": "maya.manager@acme.test"},
+  {"id": "u4", "name": "Hana HR", "role": "hr_admin", "department": "hr", "email": "hana.hr@acme.test"},
+  {"id": "u5", "name": "Eli Exec", "role": "exec", "department": "exec", "email": "eli.exec@acme.test"}
+]

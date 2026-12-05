@@ -1,9 +1,13 @@
-"""Test doubles. FakeLLM replaces a real provider so unit tests never call an LLM."""
+"""Test doubles: FakeLLM (no LLM calls) and FakeEmbedding (no embedding-model download)."""
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Any
+
+import numpy as np
+from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
 
 from common.llm import LLMClient, LLMResponse, Message, ToolCall, ToolSpec
 
@@ -56,3 +60,37 @@ def tool_call(name: str, call_id: str | None = None, **arguments: Any) -> LLMRes
 def reply(text: str) -> LLMResponse:
     """Script a final text reply with no tool calls."""
     return LLMResponse(text=text, stop_reason="end_turn")
+
+
+class FakeEmbedding(EmbeddingFunction[Documents]):
+    """Deterministic, offline embedding for Chroma in unit tests (no model download).
+
+    Bag of hashed words: texts that share words get similar vectors, which is enough to
+    test storage and metadata, not retrieval quality.
+    """
+
+    DIM = 64
+
+    def __init__(self) -> None:
+        pass
+
+    def __call__(self, input: Documents) -> Embeddings:
+        vectors = []
+        for text in input:
+            v = np.zeros(self.DIM, dtype=np.float32)
+            for word in text.lower().split():
+                v[int(hashlib.sha256(word.encode()).hexdigest(), 16) % self.DIM] += 1.0
+            v[0] += 1.0  # never all-zero (cosine distance needs a norm)
+            vectors.append(v)
+        return vectors
+
+    @staticmethod
+    def name() -> str:
+        return "fake-embedding"
+
+    def get_config(self) -> dict[str, Any]:
+        return {}
+
+    @staticmethod
+    def build_from_config(config: dict[str, Any]) -> FakeEmbedding:
+        return FakeEmbedding()
