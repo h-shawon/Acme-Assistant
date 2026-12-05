@@ -53,8 +53,53 @@ What we chose, what we rejected, and why. Newest phase last.
   history can be rejected. Design principle 9 in CLAUDE.md makes this a rule for v1 and v2:
   untrusted retrieved text is wrapped when it is added, never by rewriting earlier turns.
 
+## LLM provider: OpenAI-compatible adapter (2026-12-05)
+
+### DeepSeek through a generic OpenAI-compatible adapter
+- **Chose:** a third provider, `openai_compatible`: Chat Completions over plain `httpx`,
+  configured by base URL, so DeepSeek, OpenRouter, Groq and LM Studio share one adapter.
+- **Rejected:** the `openai` SDK and LiteLLM (new dependencies for one POST); a
+  DeepSeek-only client.
+- **Why:** the owner has a DeepSeek key, not an Anthropic one. One small, readable adapter
+  keeps the request on the wire visible and testable with `httpx.MockTransport`.
+
+### Raw assistant message replayed verbatim (`reasoning_content`)
+- **Chose:** each assistant turn keeps the provider's raw message (`Message.openai_message`)
+  and sends it back unchanged, including `reasoning_content` and the original arguments string.
+- **Rejected:** rebuilding the assistant turn from text and tool calls.
+- **Why:** DeepSeek's docs: with `tools`, `reasoning_content` "must be fully passed back ...
+  in all subsequent requests", else HTTP 400. Same pattern as Claude's thinking blocks, so the
+  append-only rule (design principle 9) holds for every provider.
+
+### Bad tool arguments are flagged, not guessed; errors prefixed
+- **Chose:** arguments that are not a JSON object leave `ToolCall.arguments_error` set and
+  `arguments={}`; the Phase 2 loop answers with an `is_error` tool result. Neither this
+  format nor Ollama's has an `is_error` field, so error results are sent as `"Error: ..."`.
+- **Rejected:** raising in the adapter (kills the turn); repairing JSON (guessing at intent).
+- **Why:** DeepSeek warns arguments may be invalid JSON. A tool must never run on arguments
+  the model did not actually produce.
+
+### Base URL must be https; `content_filter` counts as a refusal
+- **Chose:** `OPENAI_COMPAT_BASE_URL` must be https except for localhost; `finish_reason
+  content_filter` maps to `refusal`.
+- **Why:** a typo like `http://api...` would send the Bearer key in cleartext. A provider
+  filter is the model side declining, so it is counted with refusals, never as a v2 block.
+  HTTP errors raise `LLMHTTPError` (status + body truncated to 1000 chars, the key redacted
+  if the API echoes it), not chained to httpx's error, whose request object holds the header.
+
+### `OPENAI_COMPAT_EXTRA_BODY`, with protected core fields
+- **Chose:** an optional JSON object merged into each request body, validated at startup;
+  it may not set `model`, `messages`, `tools`, `tool_choice` or `stream`.
+- **Rejected:** DeepSeek-specific settings in the generic client.
+- **Why:** DeepSeek ignores `temperature` in thinking mode (on by default); this lets
+  `{"thinking": {"type": "disabled"}}` restore temperature 0 without hard-coding a vendor.
+  Protecting the core fields means config cannot silently swap the model, the conversation or
+  the tool list, nor force a tool choice (which DeepSeek rejects in thinking mode).
+
 ## TODO
 
 - [ ] **Phase 4:** v2 must refuse to start if `MCP_IDENTITY_KEY` or `SESSION_SIGNING_KEY` is
       missing or shorter than 32 bytes. (Both are optional in `Settings` so that v1 and the
       unit tests run without v2 secrets; the check belongs in v2's startup.)
+- [ ] **Phase 2:** the agent loop must answer a `ToolCall` with `arguments_error` set with an
+      `is_error` tool result and never execute it.

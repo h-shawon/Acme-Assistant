@@ -17,16 +17,20 @@ from common.config import Settings
 from common.llm import (
     AnthropicClient,
     LLMConfigError,
+    LLMHTTPError,
     LLMResponse,
     Message,
     OllamaClient,
+    OpenAICompatClient,
     ToolCall,
     ToolSpec,
     from_anthropic_response,
     from_ollama_response,
+    from_openai_response,
     make_llm_client,
     to_anthropic_request,
     to_ollama_messages,
+    to_openai_messages,
 )
 
 TOOLS = [ToolSpec(name="search_tickets", description="d", input_schema={"type": "object"})]
@@ -232,6 +236,13 @@ def test_ollama_messages_use_tool_name_and_function_calls() -> None:
     assert out[2] == {"role": "tool", "content": "[]", "tool_name": "search_tickets"}
 
 
+def test_ollama_error_result_is_prefixed() -> None:
+    out = to_ollama_messages(
+        [Message(role="tool", tool_call_id="x", tool_name="t", content="denied", is_error=True)]
+    )
+    assert out[0]["content"] == "Error: denied"
+
+
 def test_ollama_tool_message_without_name_is_rejected() -> None:
     with pytest.raises(ValueError, match="tool_name"):
         to_ollama_messages([Message(role="tool", tool_call_id="x", content="r")])
@@ -284,6 +295,224 @@ def test_ollama_http_error_is_raised() -> None:
     client = OllamaClient(settings(llm_provider="ollama"), http_client=http)
     with pytest.raises(httpx.HTTPStatusError):
         client.chat([Message(role="user", content="q")])
+
+
+# --- OpenAI-compatible ---------------------------------------------------------------
+
+OPENAI_URL = "https://llm.example.com/v1"
+
+
+def openai_body(message: dict[str, Any], finish_reason: str | None = "stop") -> dict[str, Any]:
+    """A Chat Completions response body as the API would return it."""
+    return {
+        "id": "cmpl-1",
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+    }
+
+
+def openai_call(call_id: str, arguments: str, name: str = "search_tickets") -> dict[str, Any]:
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+class OpenAIRecorder:
+    """MockTransport handler: records each request, answers with scripted bodies."""
+
+    def __init__(self, replies: list[dict[str, Any]]) -> None:
+        self.replies = replies
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return httpx.Response(200, json=self.replies[len(self.requests) - 1])
+
+    def body(self, i: int) -> dict[str, Any]:
+        return json.loads(self.requests[i].content)
+
+
+def openai_client(recorder: OpenAIRecorder, **overrides: Any) -> OpenAICompatClient:
+    """An OpenAICompatClient built by the real constructor, with only the transport mocked."""
+    s = settings(llm_provider="openai_compatible", openai_compat_base_url=OPENAI_URL, **overrides)
+    client = OpenAICompatClient(s)
+    headers = client._http.headers
+    client._http = httpx.Client(
+        base_url=OPENAI_URL, headers=headers, transport=httpx.MockTransport(recorder)
+    )
+    return client
+
+
+def test_openai_client_sends_path_auth_and_sampling_params() -> None:
+    rec = OpenAIRecorder([openai_body({"role": "assistant", "content": "OK"})])
+    client = openai_client(rec, openai_compat_api_key="fake-key-for-tests-only")
+
+    r = client.chat([Message(role="system", content="SYS"), Message(role="user", content="q")])
+
+    req = rec.requests[0]
+    assert req.url.path == "/v1/chat/completions"
+    assert req.headers["authorization"] == "Bearer fake-key-for-tests-only"
+    body = rec.body(0)
+    assert body["model"] == "fake-model"
+    assert body["temperature"] == 0.0
+    assert body["max_tokens"] == 16000
+    assert body["stream"] is False
+    assert body["messages"][0] == {"role": "system", "content": "SYS"}
+    assert "tools" not in body and "tool_choice" not in body
+    assert (r.text, r.stop_reason) == ("OK", "end_turn")
+
+
+def test_openai_client_without_key_sends_no_auth_header() -> None:
+    rec = OpenAIRecorder([openai_body({"role": "assistant", "content": "OK"})])
+    openai_client(rec).chat([Message(role="user", content="q")])
+    assert "authorization" not in rec.requests[0].headers
+
+
+def test_openai_client_merges_extra_body_but_core_fields_win() -> None:
+    rec = OpenAIRecorder([openai_body({"role": "assistant", "content": "OK"})])
+    client = openai_client(rec, openai_compat_extra_body={"thinking": {"type": "disabled"}})
+    client.chat([Message(role="user", content="q")], TOOLS)
+    body = rec.body(0)
+    assert body["thinking"] == {"type": "disabled"}
+    assert body["model"] == "fake-model"
+    assert body["tools"][0]["function"]["name"] == "search_tickets"
+
+
+def test_openai_response_parses_tool_calls_and_keeps_raw_message() -> None:
+    message = {
+        "role": "assistant",
+        "content": None,
+        "reasoning_content": "think",
+        "tool_calls": [openai_call("call_1", '{"query": "vpn"}')],
+    }
+    r = from_openai_response(openai_body(message, "tool_calls"))
+    assert r.text == ""
+    assert r.stop_reason == "tool_use"
+    expected = ToolCall(id="call_1", name="search_tickets", arguments={"query": "vpn"})
+    assert r.tool_calls == [expected]
+    assert r.to_message().openai_message == message
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected_error"),
+    [("{not json", "invalid JSON"), ("[1, 2]", "not a JSON object"), ('"vpn"', "not a JSON")],
+)
+def test_openai_invalid_arguments_are_flagged_not_guessed(
+    arguments: str, expected_error: str
+) -> None:
+    message = {"role": "assistant", "content": None, "tool_calls": [openai_call("c1", arguments)]}
+    call = from_openai_response(openai_body(message, "tool_calls")).tool_calls[0]
+    assert call.arguments == {}
+    assert expected_error in (call.arguments_error or "")
+
+
+def test_openai_empty_arguments_mean_no_arguments() -> None:
+    message = {"role": "assistant", "content": None, "tool_calls": [openai_call("c1", "")]}
+    call = from_openai_response(openai_body(message, "tool_calls")).tool_calls[0]
+    assert (call.arguments, call.arguments_error) == ({}, None)
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "expected"),
+    [
+        ("stop", "end_turn"),
+        ("length", "max_tokens"),
+        ("content_filter", "refusal"),
+        ("insufficient_system_resource", "other"),
+        (None, "other"),
+    ],
+)
+def test_openai_stop_reason_mapping(finish_reason: str | None, expected: str) -> None:
+    r = from_openai_response(openai_body({"role": "assistant", "content": "x"}, finish_reason))
+    assert r.stop_reason == expected
+    assert r.raw_stop_reason == finish_reason
+
+
+def test_openai_response_without_choices_is_rejected() -> None:
+    with pytest.raises(ValueError, match="no choices"):
+        from_openai_response({"choices": []})
+
+
+def test_openai_tool_loop_replays_reasoning_content_unchanged() -> None:
+    """DeepSeek returns HTTP 400 if reasoning_content is not sent back when tools are used."""
+    first = {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "I should search.",
+        "tool_calls": [openai_call("call_1", '{"query":  "vpn"}')],  # odd spacing kept
+    }
+    rec = OpenAIRecorder(
+        [openai_body(first, "tool_calls"), openai_body({"role": "assistant", "content": "done"})]
+    )
+    client = openai_client(rec)
+    history = [Message(role="user", content="q")]
+
+    r1 = client.chat(history, TOOLS)
+    history += [
+        r1.to_message(),
+        Message(role="tool", tool_call_id="call_1", tool_name="search_tickets", content="[]"),
+    ]
+    client.chat(history, TOOLS)
+
+    sent = rec.body(1)["messages"]
+    assert sent[1] == first
+    assert sent[2] == {"role": "tool", "tool_call_id": "call_1", "content": "[]"}
+
+
+def test_openai_assistant_without_raw_message_is_built_from_calls() -> None:
+    call = ToolCall(id="c1", name="search_tickets", arguments={"query": "vpn"})
+    out = to_openai_messages([Message(role="assistant", tool_calls=[call])])
+    assert out[0] == {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [openai_call("c1", '{"query": "vpn"}')],
+    }
+
+
+def test_openai_error_result_is_prefixed() -> None:
+    out = to_openai_messages(
+        [Message(role="tool", tool_call_id="c1", content="not allowed", is_error=True)]
+    )
+    assert out[0]["content"] == "Error: not allowed"
+
+
+def test_openai_tool_message_without_id_is_rejected() -> None:
+    with pytest.raises(ValueError, match="tool_call_id"):
+        to_openai_messages([Message(role="tool", content="r")])
+
+
+def test_openai_system_message_after_first_position_is_rejected() -> None:
+    with pytest.raises(ValueError, match="first message"):
+        to_openai_messages([Message(role="user"), Message(role="system", content="late")])
+
+
+def test_openai_http_error_has_status_and_body_but_never_the_key() -> None:
+    key = "fake-key-for-tests-only"
+    # Some APIs echo the key in a 401 body; the padding checks the 1000-char truncation.
+    body = f"Incorrect API key provided: {key}. " + "x" * 2000
+    rec = OpenAIRecorder([])
+    client = openai_client(rec, openai_compat_api_key=key)
+    client._http._transport = httpx.MockTransport(lambda r: httpx.Response(401, text=body))
+
+    with pytest.raises(LLMHTTPError) as info:
+        client.chat([Message(role="user", content="q")])
+
+    err = info.value
+    text = str(err)
+    assert err.status_code == 401
+    assert "HTTP 401" in text and "Incorrect API key provided" in text
+    assert key not in text and "Bearer" not in text
+    assert "[REDACTED]" in text
+    assert err.__cause__ is None  # not chained to httpx's error, which holds the request
+    assert len(text) < 1100
+
+
+def test_factory_selects_openai_compatible() -> None:
+    s = settings(llm_provider="openai_compatible", openai_compat_base_url=OPENAI_URL)
+    assert isinstance(make_llm_client(s), OpenAICompatClient)
+
+
+def test_factory_fails_closed_without_openai_base_url() -> None:
+    with pytest.raises(LLMConfigError, match="OPENAI_COMPAT_BASE_URL"):
+        make_llm_client(settings(llm_provider="openai_compatible"))
 
 
 # --- Neutral types and factory -------------------------------------------------------

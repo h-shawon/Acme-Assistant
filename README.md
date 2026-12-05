@@ -34,7 +34,19 @@ pytest tests/unit             # fast tests, no LLM, no network
 ```
 
 Configuration lives only in `.env` (git-ignored); see `.env.example` for every setting.
-`LLM_PROVIDER` is `anthropic` (default) or `ollama`; `LLM_MODEL` has no default and must be set.
+`LLM_MODEL` has no default and must be set. `LLM_PROVIDER` is one of:
+
+| Provider | Needs | Notes |
+|----------|-------|-------|
+| `anthropic` (default) | `ANTHROPIC_API_KEY` | Claude; no temperature (API 2026-10-21) |
+| `ollama` | `OLLAMA_BASE_URL` | local models, temperature 0 |
+| `openai_compatible` | `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_API_KEY` | DeepSeek, OpenRouter, Groq, LM Studio; https required except localhost |
+
+Check your `.env` with one real request (costs one small call):
+
+```bash
+python scripts/smoke_llm.py
+```
 
 ## Development
 

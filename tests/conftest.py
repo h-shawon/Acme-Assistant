@@ -8,7 +8,7 @@ from common.config import Settings, get_settings
 
 # Env vars that configure this app or the Anthropic SDK. Removed for every test so a
 # developer's real keys, model or profile can never reach a unit test.
-_ISOLATED_PREFIXES = ("LLM_", "ANTHROPIC_", "OLLAMA_")
+_ISOLATED_PREFIXES = ("LLM_", "ANTHROPIC_", "OLLAMA_", "OPENAI_COMPAT_")
 _ISOLATED_NAMES = {"MCP_IDENTITY_KEY", "SESSION_SIGNING_KEY"}
 
 
