@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "acme-assistant"
+version = "0.1.0"
+description = "Secure RAG + MCP employee assistant: a vulnerable v1 and a hardened v2 (portfolio lab)."
+readme = "README.md"
+# ChromaDB's native dependencies may lack wheels for newer Python; we develop on 3.12.
+requires-python = ">=3.11,<3.14"
+# Lower bound = version we build against; upper bound = next major, so a breaking
+# release cannot silently change behaviour the security tests depend on.
+dependencies = [
+    "fastapi>=0.165,<1",
+    "uvicorn>=0.55,<1",
+    "chromadb>=1.5,<2",
+    "mcp>=2.3,<3",
+    "anthropic>=2.17,<3",
+    "httpx>=0.29,<1",
+    "pydantic>=2.14,<3",
+    "pydantic-settings>=2.16,<3",
+    "python-dotenv>=1.2,<2",
+    "pyyaml>=6.0,<7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2,<10",
+    "ruff>=0.17,<1",
+    "pre-commit>=4.7,<5",
+]
+
+[tool.setuptools]
+# Only these are importable packages; data/, scripts/ and tests/ are not installed.
+packages = ["common", "app_v1", "mcp_server_v1", "app_v2", "mcp_server_v2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# LLM-backed tests (attack suite) run only when explicitly requested with `-m llm`.
+addopts = "-m 'not llm'"
+markers = [
+    "llm: calls a real LLM provider; slow, costs money, never runs in CI",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# E/F: errors, I: import order, B: bugbear, UP: modern syntax, S: flake8-bandit (security).
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+# S101: `assert` is how pytest works.
+"tests/**" = ["S101"]

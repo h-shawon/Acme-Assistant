@@ -1,0 +1,21 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Runtime state (rebuilt by seed/ingest, written by the apps)
+chroma/
+*.db
+audit.log
+outbox/*
+!outbox/.gitkeep

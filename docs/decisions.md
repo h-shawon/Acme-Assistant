@@ -1,0 +1,60 @@
+# Design decisions
+
+What we chose, what we rejected, and why. Newest phase last.
+
+## Phase 0 — Scaffold (2026-12-05)
+
+### No LangChain / LangGraph; a hand-written agent loop
+- **Chose:** one small `LLMClient` interface (`common/llm.py`) and, from Phase 2, a tool loop
+  written by hand in each `agent.py`.
+- **Rejected:** LangChain/LangGraph agents.
+- **Why:** this project is about *where* security controls sit. Every step (retrieve, call the
+  model, choose a tool, authorise, execute) must be visible, testable with a fake LLM, and
+  interceptable. A framework hides exactly the control flow the v2 controls hook into.
+
+### uv with Python 3.12; `requires-python = ">=3.11,<3.14"`
+- **Chose:** uv-managed Python 3.12. Dependencies are bounded from the current minor version
+  up to the next major (e.g. `mcp>=2.3,<3`).
+- **Rejected:** the system Python 3.14; unbounded or exactly pinned dependencies.
+- **Why:** ChromaDB's native dependencies may lack wheels for the newest Python. The upper
+  bound stops a breaking major release from silently changing behaviour the attack tests
+  depend on; no lockfile keeps setup to one `uv pip install`.
+
+### Secrets as `SecretStr`, empty means unset, settings frozen
+- **Chose:** all keys are `SecretStr`; `KEY=` in `.env` means "not set"; `Settings` is frozen
+  and loaded once.
+- **Rejected:** plain `str` keys; reading `os.environ` across the codebase.
+- **Why:** a masked `repr()` means a key cannot leak through logs or tracebacks, and every use
+  needs an explicit `.get_secret_value()`, which is easy to review. Treating empty as unset
+  stops v2 from ever signing with an empty HMAC key. Unit tests strip every LLM/API env var and
+  ignore `.env`, so a developer's real key can never reach a test.
+
+### No `temperature` for Claude; attacks run 5 times; v2 must block 5/5
+- **Chose:** `llm_temperature` is used by Ollama only. Each attack runs 5 times; v1 is
+  reported as a success rate; v2 must block every run; refusals are counted separately.
+- **Rejected:** pinning an older SDK to keep `temperature=0`; treating a refusal as a block.
+- **Why:** API version 2026-10-21 (anthropic 2.x) removed sampling parameters, and Claude
+  4.7+ accepts only default sampling anyway. Runs therefore vary, so v1 needs a rate. v2's
+  controls are code, not model behaviour, so a single v2 success is a real failure. A refusal
+  is the model declining, not a control firing; counting it as a block would overstate v2.
+
+### Refusal fallback off
+- **Chose:** a Claude refusal is surfaced as `stop_reason="refusal"`; no server-side fallback.
+- **Rejected:** automatically re-running refused requests on another model.
+- **Why:** an attack answered by a different model would mix two models' results in one
+  measurement. Visible refusals keep the results attributable.
+
+### Append-only history; Claude's raw content blocks replayed verbatim
+- **Chose:** neutral `Message`s are frozen; each Claude assistant turn keeps its raw content
+  blocks (including thinking) and sends them back unchanged. `llm_max_tokens` defaults to
+  16000 because thinking counts toward it.
+- **Rejected:** rebuilding assistant turns from text and tool calls; editing earlier turns.
+- **Why:** thinking blocks are bound to the conversation prefix that produced them; edited
+  history can be rejected. Design principle 9 in CLAUDE.md makes this a rule for v1 and v2:
+  untrusted retrieved text is wrapped when it is added, never by rewriting earlier turns.
+
+## TODO
+
+- [ ] **Phase 4:** v2 must refuse to start if `MCP_IDENTITY_KEY` or `SESSION_SIGNING_KEY` is
+      missing or shorter than 32 bytes. (Both are optional in `Settings` so that v1 and the
+      unit tests run without v2 secrets; the check belongs in v2's startup.)
