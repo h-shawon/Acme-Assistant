@@ -37,7 +37,8 @@ The full phased plan is in `docs/BUILD_PLAN.md`. Work one phase at a time.
 - Type hints everywhere, `pydantic` v2 for schemas
 - `fastapi` + `uvicorn` for the chat API, minimal HTML page for the chat UI
 - `chromadb` (persistent, local) with its default local embedding function — no paid embeddings
-- `mcp` (official MCP Python SDK, `FastMCP`) — MCP server over stdio, app connects as a client
+- `mcp` 2.x (official MCP Python SDK, `MCPServer`: FastMCP's name since mcp 2; the old
+  `mcp.server.fastmcp` import fails) — MCP server over stdio, app connects with `mcp.Client`
 - LLM behind one interface in `common/llm.py` with three providers:
   - `anthropic` (Claude API) — default
   - `ollama` (local) — fallback; optional, not installed yet, unit tests never need it

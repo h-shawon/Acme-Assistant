@@ -9,7 +9,13 @@ from common.config import Settings, get_settings
 # Env vars that configure this app or the Anthropic SDK. Removed for every test so a
 # developer's real keys, model or profile can never reach a unit test.
 _ISOLATED_PREFIXES = ("LLM_", "ANTHROPIC_", "OLLAMA_", "OPENAI_COMPAT_")
-_ISOLATED_NAMES = {"MCP_IDENTITY_KEY", "SESSION_SIGNING_KEY"}
+_ISOLATED_NAMES = {
+    "MCP_IDENTITY_KEY",
+    "SESSION_SIGNING_KEY",
+    "SQLITE_PATH",
+    "CHROMA_PATH",
+    "OUTBOX_PATH",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -23,3 +29,22 @@ def isolated_settings(monkeypatch: pytest.MonkeyPatch):
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    """Async tests (marked @pytest.mark.anyio) run on asyncio only."""
+    return "asyncio"
+
+
+@pytest.fixture
+def seeded_store(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """A fresh seeded SQLite DB and empty outbox in tmp_path, wired in through settings."""
+    from data.seed import build_database
+
+    db, outbox = tmp_path / "acme.db", tmp_path / "outbox"
+    build_database(db)
+    monkeypatch.setenv("SQLITE_PATH", str(db))
+    monkeypatch.setenv("OUTBOX_PATH", str(outbox))
+    get_settings.cache_clear()
+    return db, outbox

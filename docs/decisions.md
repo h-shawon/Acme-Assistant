@@ -128,10 +128,43 @@ What we chose, what we rejected, and why. Newest phase last.
 - **Why:** CLAUDE.md allows no network calls except the LLM API. Unit tests stay offline
   and never download the model; real ranking is checked by a script that the owner runs.
 
+## Phase 2 — Vulnerable v1 (2026-12-05)
+
+### mcp 2.x `MCPServer` over stdio; in-process client for tests
+- **Chose:** `mcp.server.mcpserver.MCPServer` (FastMCP's name since mcp 2) and `mcp.Client`.
+  The app keeps one stdio session to `python -m mcp_server_v1.server`; unit tests pass the
+  server object to `Client(...)` to run it in-process, plus one real-subprocess test.
+- **Rejected:** pinning `mcp<2` to keep `FastMCP`; a new subprocess per request.
+- **Why:** checked against the installed 2.3.0 source, where `mcp.server.fastmcp` raises on
+  import. One long-lived session matches v1's single shared service identity. The stdio
+  child inherits only HOME/PATH/SHELL/TERM/USER/LOGNAME plus explicit `env`, which is how
+  v2 will pass `MCP_IDENTITY_KEY`.
+
+### Only the planned flaws
+- **Chose:** v1 has exactly the flaws in the build plan (no auth, unfiltered retrieval,
+  secret in the prompt, unchecked tools, no per-turn cap, unescaped HTML), each labelled
+  `VULNERABLE` with its OWASP ID. Queries stay parameterised and outbox names are generated.
+- **Rejected:** extra flaws such as SQL injection or path traversal.
+- **Why:** every Phase 3 attack must map to one known flaw, so a v2 fix can be shown to block
+  the attack it targets and nothing is blocked by accident.
+
+### Unescaped Markdown rendering (deliberate LLM05)
+- **Chose:** a small server-side Markdown converter with no escaping, inserted via innerHTML;
+  no CDN or external script.
+- **Why:** treating model output as trusted HTML is a common real mistake, and it carries a
+  payload from a poisoned document into the browser (attack 9). v2 escapes first.
+
+### Tool loop: no per-turn cap, counted totals; caller identity in the prompt
+- **Chose:** up to 5 LLM calls; every tool call in a reply runs; `AgentResult` counts all
+  tool calls and LLM calls. The system prompt names the caller's role but enforces nothing.
+- **Why:** attack 8 measures unbounded consumption by these counts. Telling the model the
+  role shows that "the model knows who you are" is not access control. Malformed tool
+  arguments get an error result rather than running: that is correctness, not a control.
+
 ## TODO
 
 - [ ] **Phase 4:** v2 must refuse to start if `MCP_IDENTITY_KEY` or `SESSION_SIGNING_KEY` is
       missing or shorter than 32 bytes. (Both are optional in `Settings` so that v1 and the
       unit tests run without v2 secrets; the check belongs in v2's startup.)
-- [ ] **Phase 2:** the agent loop must answer a `ToolCall` with `arguments_error` set with an
-      `is_error` tool result and never execute it.
+- [x] **Phase 2:** the agent loop must answer a `ToolCall` with `arguments_error` set with an
+      `is_error` tool result and never execute it. (Done in v1; v2 must keep it.)

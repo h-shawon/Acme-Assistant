@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     # Local data stores, relative to the project root (both git-ignored).
     sqlite_path: Path = Path("data/acme.db")
     chroma_path: Path = Path("chroma")
+    # send_email writes JSON files here; never real email.
+    outbox_path: Path = Path("outbox")
 
     # v2 only: HMAC keys. Optional here so v1 and unit tests run without them;
     # v2 code must refuse to start if they are missing.

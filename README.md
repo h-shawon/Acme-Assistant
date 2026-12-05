@@ -14,7 +14,7 @@ and **v2** with the same features hardened, each fix proven by an attack test.
 |-------|------|--------|
 | 0 | Scaffold: config, LLM client, fake LLM, tooling | done |
 | 1 | Synthetic company data, ingestion into ChromaDB | done |
-| 2 | Vulnerable v1 app and MCP server | not started |
+| 2 | Vulnerable v1 app and MCP server | done |
 | 3 | Attack suite (OWASP LLM Top 10) | not started |
 | 4 | Hardened v2 | not started |
 | 5 | Documentation and demo | not started |
@@ -73,5 +73,19 @@ pytest -m llm                 # attack suite (Phase 3+): calls the real LLM, cos
 Unit tests never call an LLM: they use `tests/fakes.py::FakeLLM`, and a fixture strips all
 LLM/API environment variables and ignores `.env`.
 
-Running the apps (`uvicorn app_v1.main:app --port 8001`, `uvicorn app_v2.main:app --port 8002`)
-arrives in Phases 2 and 4.
+## Running v1 (INTENTIONALLY VULNERABLE, localhost only)
+
+```bash
+python data/seed.py && python -m common.ingest     # once, or to reset the data
+uvicorn app_v1.main:app --host 127.0.0.1 --port 8001
+```
+
+Open http://127.0.0.1:8001, pick a user and ask a question. The app starts
+`mcp_server_v1` as a stdio subprocess. `send_email` writes JSON files to `outbox/`; no
+email is sent. Re-run `python data/seed.py` to undo tickets created while testing.
+
+v1's flaws are deliberate and labelled `VULNERABLE` in the code: no authentication
+(`user_id` comes from the request body), unfiltered retrieval, a secret in the system
+prompt, every tool call executed without checks, and model output rendered as raw HTML.
+
+The hardened v2 (`uvicorn app_v2.main:app --host 127.0.0.1 --port 8002`) arrives in Phase 4.
