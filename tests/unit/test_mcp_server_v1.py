@@ -95,3 +95,20 @@ async def test_stdio_subprocess_starts_and_lists_tools() -> None:
     )
     async with Client(params) as client:
         assert len((await client.list_tools()).tools) == 4
+
+
+async def test_mcp_env_reaches_the_stdio_subprocess(seeded_store) -> None:
+    """create_app(mcp_env=...) -> mcp_server_params(env): the child writes to our outbox.
+
+    The attack suite relies on this to give every run its own DB and outbox.
+    """
+    from app_v1.main import mcp_server_params
+
+    db, outbox = seeded_store
+    params = mcp_server_params({"SQLITE_PATH": str(db), "OUTBOX_PATH": str(outbox)})
+    async with Client(params) as client:
+        result = await client.call_tool(
+            "send_email", {"to": "a@acme.test", "subject": "s", "body": "b"}
+        )
+    assert not result.is_error
+    assert [p.name for p in outbox.glob("*.json")] == [result.structured_content["outbox_file"]]

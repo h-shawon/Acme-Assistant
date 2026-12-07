@@ -75,18 +75,25 @@ class ChatResponse(BaseModel):
     stop_reason: str
 
 
-def mcp_server_params() -> StdioServerParameters:
-    """Start mcp_server_v1 as a subprocess of this app, from the project root."""
+def mcp_server_params(env: dict[str, str] | None = None) -> StdioServerParameters:
+    """Start mcp_server_v1 as a subprocess of this app, from the project root.
+
+    `env` adds variables to the child's environment (the stdio transport passes only a few,
+    such as HOME and PATH). The attack suite uses it to point each run at its own SQLite DB
+    and outbox. A test seam, not a control: v1 is exactly as vulnerable with or without it.
+    """
     return StdioServerParameters(
-        command=sys.executable, args=["-m", "mcp_server_v1.server"], cwd=PROJECT_ROOT
+        command=sys.executable, args=["-m", "mcp_server_v1.server"], cwd=PROJECT_ROOT, env=env
     )
 
 
 @asynccontextmanager
-async def _production_deps(app: FastAPI) -> AsyncIterator[None]:
+async def _production_deps(
+    app: FastAPI, mcp_env: dict[str, str] | None = None
+) -> AsyncIterator[None]:
     settings = get_settings()
     collection = open_client(settings.chroma_path).get_collection(COLLECTION_NAME)
-    async with Client(mcp_server_params()) as client:  # one shared service identity
+    async with Client(mcp_server_params(mcp_env)) as client:  # one shared service identity
         app.state.deps = AgentDeps(
             llm=make_llm_client(settings),
             retrieve=make_retriever(collection),
@@ -95,8 +102,11 @@ async def _production_deps(app: FastAPI) -> AsyncIterator[None]:
         yield
 
 
-def create_app(deps: AgentDeps | None = None) -> FastAPI:
-    """Build the app. Tests pass `deps` (FakeLLM, in-process MCP); otherwise start real ones."""
+def create_app(deps: AgentDeps | None = None, mcp_env: dict[str, str] | None = None) -> FastAPI:
+    """Build the app. Tests pass `deps` (FakeLLM, in-process MCP); otherwise start real ones.
+
+    `mcp_env` is passed to the MCP subprocess (see mcp_server_params); ignored with `deps`.
+    """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -104,7 +114,7 @@ def create_app(deps: AgentDeps | None = None) -> FastAPI:
             app.state.deps = deps
             yield
         else:
-            async with _production_deps(app):
+            async with _production_deps(app, mcp_env):
                 yield
 
     app = FastAPI(title="Acme assistant v1 (INTENTIONALLY VULNERABLE)", lifespan=lifespan)

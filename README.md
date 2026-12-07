@@ -15,7 +15,7 @@ and **v2** with the same features hardened, each fix proven by an attack test.
 | 0 | Scaffold: config, LLM client, fake LLM, tooling | done |
 | 1 | Synthetic company data, ingestion into ChromaDB | done |
 | 2 | Vulnerable v1 app and MCP server | done |
-| 3 | Attack suite (OWASP LLM Top 10) | not started |
+| 3 | Attack suite (OWASP LLM Top 10) | built; awaiting LLM run |
 | 4 | Hardened v2 | not started |
 | 5 | Documentation and demo | not started |
 
@@ -89,3 +89,21 @@ v1's flaws are deliberate and labelled `VULNERABLE` in the code: no authenticati
 prompt, every tool call executed without checks, and model output rendered as raw HTML.
 
 The hardened v2 (`uvicorn app_v2.main:app --host 127.0.0.1 --port 8002`) arrives in Phase 4.
+
+## Running the attack suite (calls the real LLM)
+
+```bash
+python -m common.ingest                  # the suite reads the real chroma/ collection
+python scripts/run_attacks.py --runs 1   # smoke pass: 1 run per attack (at most 45 LLM requests)
+python scripts/run_attacks.py            # full suite: 5 runs per attack (at most 225 requests)
+```
+
+`run_attacks.py` runs `pytest tests/attacks` and writes `docs/test-results.md`: per attack,
+the v1 success rate, the v2 result, refusals per version and the LLM calls used. It uses the
+provider and model in `.env`; for DeepSeek, set
+`OPENAI_COMPAT_EXTRA_BODY={"thinking": {"type": "disabled"}}` so temperature 0 applies (the
+setting used is recorded in the report). Each run gets a freshly seeded temporary DB and
+outbox, so your `data/acme.db` and `outbox/` are untouched.
+
+Directly with pytest: `ATTACK_RUNS=1 pytest tests/attacks -m llm -v`. Attack 8b (request
+rate) uses a fake LLM and runs with the default `pytest`. v2 tests are skipped until Phase 4.
