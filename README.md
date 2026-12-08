@@ -38,14 +38,35 @@ Requires [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 if needed) an
 an API key for one LLM provider (Claude, DeepSeek or any OpenAI-compatible API, or a local
 Ollama model).
 
+Install uv on Linux/macOS with the line below; for Windows see the
+[uv installation guide](https://docs.astral.sh/uv/getting-started/installation/).
+
 ```bash
-uv venv --python 3.12 && source .venv/bin/activate
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+git clone https://github.com/<your-user>/acme-assistant.git && cd acme-assistant
+uv venv --python 3.12 && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 uv pip install -e ".[dev]"
 pytest                          # offline: unit tests + scripted attacks, no key needed
 
-cp .env.example .env            # set LLM_PROVIDER, LLM_MODEL and the matching API key
+cp .env.example .env            # then set the provider, model and API key (examples below)
 python data/seed.py             # build data/acme.db (synthetic tickets and customers)
 python -m common.ingest         # build the vector store (downloads an ~80 MB local model once)
+```
+
+Two example `.env` settings (placeholders; use your own key):
+
+```bash
+# DeepSeek
+LLM_PROVIDER=openai_compatible
+LLM_MODEL=deepseek-flash
+OPENAI_COMPAT_BASE_URL=https://api.deepseek.com
+OPENAI_COMPAT_API_KEY=your-key
+
+# Claude
+LLM_PROVIDER=anthropic
+LLM_MODEL=your-claude-model-id
+ANTHROPIC_API_KEY=your-key
 ```
 
 **v1 (vulnerable):**
