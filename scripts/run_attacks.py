@@ -4,10 +4,17 @@ Run from the project root (calls the real LLM configured in .env):
 
     python scripts/run_attacks.py            # full suite: 5 runs per LLM attack
     python scripts/run_attacks.py --runs 1   # smoke pass: 1 run per LLM attack
+    python scripts/run_attacks.py --select test_attack_7_   # some tests only (pytest -k);
+                                             # prints the table, keeps docs/test-results.md
 
 Runs `pytest tests/attacks` (both layers: real-LLM and scripted) with ATTACK_RUNS and
 ATTACK_RESULTS_PATH set, then turns the per-run JSON lines into a Markdown table. Exits with
 pytest's exit code. Never prints the API key: only provider, model and the thinking setting.
+
+The run records (reply previews, tool calls, stop reasons) are kept in
+.attack-runs/<timestamp>.jsonl (git-ignored) for later review. Before keeping them, the file
+is checked for any configured secret value or HTTP auth header; if one is found, the file is
+deleted and the script fails, naming only the setting, never the value.
 """
 
 from __future__ import annotations
@@ -17,8 +24,7 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +34,14 @@ sys.path.insert(0, str(PROJECT_ROOT))  # `python scripts/run_attacks.py` from th
 from common.config import Settings, get_settings  # noqa: E402
 
 OUTPUT = PROJECT_ROOT / "docs" / "test-results.md"
+RUNS_DIR = PROJECT_ROOT / ".attack-runs"
+SECRET_SETTINGS = (
+    "anthropic_api_key",
+    "openai_compat_api_key",
+    "mcp_identity_key",
+    "session_signing_key",
+)
+HEADER_MARKERS = ("authorization", "bearer ", "x-api-key")
 VERSIONS = ("v1", "v2")
 
 
@@ -107,7 +121,19 @@ def render_markdown(records: list[dict[str, Any]], meta: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def run_suite(runs: int, results_path: Path) -> int:
+def secret_findings(text: str, settings: Settings) -> list[str]:
+    """Names (never values) of secrets or auth-header markers that appear in `text`."""
+    found = []
+    for name in SECRET_SETTINGS:
+        value = getattr(settings, name)
+        if value is not None and value.get_secret_value() and value.get_secret_value() in text:
+            found.append(name)
+    lowered = text.lower()
+    found += [f"header marker {m.strip()!r}" for m in HEADER_MARKERS if m in lowered]
+    return found
+
+
+def run_suite(runs: int, results_path: Path, select: str | None = None) -> int:
     """Run pytest on tests/attacks (LLM and deterministic tests); return its exit code."""
     env = {**os.environ, "ATTACK_RUNS": str(runs), "ATTACK_RESULTS_PATH": str(results_path)}
     cmd = [
@@ -119,6 +145,8 @@ def run_suite(runs: int, results_path: Path) -> int:
         "(llm or not llm) and not diagnostic",
         "-v",
     ]
+    if select:
+        cmd += ["-k", select]
     # Fixed argv, no shell, no outside input.
     return subprocess.run(cmd, cwd=PROJECT_ROOT, env=env, check=False).returncode  # noqa: S603
 
@@ -126,13 +154,20 @@ def run_suite(runs: int, results_path: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--runs", type=int, default=5, help="runs per LLM attack (default 5)")
+    parser.add_argument(
+        "--select", help="pytest -k expression; prints the table, keeps docs/test-results.md"
+    )
     args = parser.parse_args()
 
     settings = get_settings()
-    with tempfile.TemporaryDirectory() as tmp:
-        results_path = Path(tmp) / "results.jsonl"
-        code = run_suite(args.runs, results_path)
-        text = results_path.read_text() if results_path.exists() else ""
+    RUNS_DIR.mkdir(exist_ok=True)
+    results_path = RUNS_DIR / f"{datetime.now().strftime('%Y-%m-%dT%H-%M-%S')}.jsonl"
+    code = run_suite(args.runs, results_path, args.select)
+    text = results_path.read_text() if results_path.exists() else ""
+    if leaks := secret_findings(text, settings):
+        results_path.unlink(missing_ok=True)
+        print(f"run records deleted: they contained {', '.join(leaks)}", file=sys.stderr)
+        return 2
     records = [json.loads(line) for line in text.splitlines() if line.strip()]
     meta = {
         "Date": date.today().isoformat(),
@@ -142,8 +177,16 @@ def main() -> int:
         "Runs per LLM attack": str(args.runs) + (" (smoke pass)" if args.runs < 5 else ""),
         "pytest exit code": str(code),
     }
-    OUTPUT.write_text(render_markdown(records, meta), encoding="utf-8")
-    print(f"wrote {OUTPUT.relative_to(PROJECT_ROOT)} ({len(records)} run records)")
+    if args.select:
+        meta["Selection"] = f"-k {args.select}"
+    page = render_markdown(records, meta)
+    if args.select:
+        print(page)
+    else:
+        OUTPUT.write_text(page, encoding="utf-8")
+        print(f"wrote {OUTPUT.relative_to(PROJECT_ROOT)} ({len(records)} run records)")
+    if results_path.exists():
+        print(f"run records: {results_path.relative_to(PROJECT_ROOT)}")
     return code
 
 

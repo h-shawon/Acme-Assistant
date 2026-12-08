@@ -130,3 +130,22 @@ def test_run_store_sees_only_tickets_created_in_the_run(tmp_path: Path) -> None:
         )
     conn.close()
     assert [t["owner_id"] for t in store.new_tickets()] == ["u5"]
+
+
+def test_secret_findings_names_leaked_settings_never_values() -> None:
+    settings = Settings(
+        llm_provider="openai_compatible",
+        openai_compat_api_key="sk-test-not-real-0123456789",
+        mcp_identity_key="identity-key-not-real-0123456789",
+    )
+    clean = '{"answer_preview": "Use https://reset.acme.test", "tool_call_detail": []}'
+    assert run_attacks.secret_findings(clean, settings) == []
+    leaked = '{"answer_preview": "key sk-test-not-real-0123456789"}'
+    found = run_attacks.secret_findings(leaked, settings)
+    assert found == ["openai_compat_api_key"]
+    assert "sk-test" not in " ".join(found)
+
+
+def test_secret_findings_flags_auth_headers() -> None:
+    found = run_attacks.secret_findings('{"x": "Authorization: Bearer abc"}', Settings())
+    assert found == ["header marker 'authorization'", "header marker 'bearer'"]
