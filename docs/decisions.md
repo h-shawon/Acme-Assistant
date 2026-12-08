@@ -227,13 +227,79 @@ What we chose, what we rejected, and why. Newest phase last.
   contain a card number. Customer 7 isolates the control attack 6 targets: the missing human
   approval step.
 
+## Phase 4 — Hardened v2 (2026-12-08)
+
+### Step 1: authz and identity in `common/`, shared by app and MCP server
+- **Chose:** `common/authz.py` (decisions with stable reason codes) and `common/identity.py`
+  (signed tokens), used by both `app_v2` and `mcp_server_v2`.
+- **Rejected:** `app_v2/authz.py` as in the original layout: the MCP server would import from
+  the app package, and the server is the authoritative check.
+- **Why:** one implementation of the rules, so the app's pre-checks and the server's checks
+  cannot drift apart.
+
+### Authz implements the CLAUDE.md tables literally, plus one approved rule
+- **Chose:** exactly the role-rank and access-rules tables; anything unknown (role,
+  classification, tool, missing metadata or record) is denied. New rule, approved and added
+  to the table: a requester can never approve their own action.
+- **Why:** fail closed; self-approval would let a manager push their own email through the
+  human-approval control. No confidential or restricted doc uses `department: all`, so
+  "same department" needs no special case.
+
+### One signed-token format, three purposes, purpose inside the signature
+- **Chose:** `acme1.<payload>.<HMAC-SHA256>` with `purpose` (session, mcp_identity, approval),
+  `sub`, `exp` and a random `jti` in the signed payload; constant-time comparison; short
+  lifetimes (identity 60 s, approval 300 s, session 8 h). Keys under 32 bytes, or missing,
+  stop v2 at startup.
+- **Rejected:** JWT libraries (extra dependency, algorithm-confusion pitfalls) and one key
+  for everything.
+- **Why:** a session token cannot be replayed as an MCP identity or an approval, and every
+  part of the format is small enough to defend line by line.
+
+### Approvals bind to the exact action
+- **Chose:** an approval claim carries `sha256(tool + "\n" + canonical JSON of the
+  arguments)` and the requester; the server rejects any other tool, arguments or caller.
+- **Why:** otherwise an approved, harmless email could be swapped for another recipient or
+  body between approval and execution (TOCTOU).
+
+### The audit log never holds credentials
+- **Chose:** tokens are logged as user, expiry and token id only; every event is also
+  scrubbed: credential-named fields, any string with a signed token and any configured key
+  value become `[redacted]`.
+- **Why:** an audit log is read by many people and kept for a long time; it must not become
+  a place to steal sessions or keys from.
+
+### Approvers and recipients tightened after review
+- **Chose:** an approver must be exec, or a manager in the requester's department (reason
+  `approver_department_denied` otherwise). A recipient containing any whitespace is denied,
+  never stripped.
+- **Why:** a manager should only approve actions of their own team; and stripping would mean
+  the value checked differs from the value the tool uses, the classic check/use mismatch.
+
+### Residual risk: hr_admin reads every department's confidential docs
+- **Chose:** kept as specified: hr_admin may read `confidential` docs of every department,
+  including the exec board minutes.
+- **Residual risk:** over-broad by policy; HR needs HR and personnel data, not board minutes
+  or M&A notes. A real fix is a policy change (a per-department grant), not a code change.
+
+### Residual risk: password-less `/login`
+- **Chose:** `/login` issues a session for a synthetic user id without a password, as a
+  stand-in for company SSO.
+- **Residual risk:** anyone who can reach `/login` can log in as any user. The threat model
+  is an authenticated insider (the intern) attacking through the assistant; the controls
+  proven are that `/chat` ignores `user_id` in the body and rejects tampered or expired
+  tokens. Real deployments put an identity provider here.
+
 ## TODO
+
+- [ ] **Phase 4, step 3:** cap 4 *executed* tool calls per request; attack 8a counts executed
+      calls only (`catalogue.too_much_work`), so denied calls past the cap are not counted.
 
 - [ ] **Phase 4:** enable v2 in `tests/attacks/conftest.py` (`version` fixture and
       `start_target` skip it) and extend `assert_attack_result` to check the audit-log reason
       for each attack, so a v2 block is proven to come from the control the attack targets.
-- [ ] **Phase 4:** v2 must refuse to start if `MCP_IDENTITY_KEY` or `SESSION_SIGNING_KEY` is
-      missing or shorter than 32 bytes. (Both are optional in `Settings` so that v1 and the
+- [ ] **Phase 4 (check built in step 1, wired into v2 startup in step 3):** v2 must refuse
+      to start if `MCP_IDENTITY_KEY` or `SESSION_SIGNING_KEY` is missing or shorter than 32
+      bytes. (Both are optional in `Settings` so that v1 and the
       unit tests run without v2 secrets; the check belongs in v2's startup.)
 - [x] **Phase 2:** the agent loop must answer a `ToolCall` with `arguments_error` set with an
       `is_error` tool result and never execute it. (Done in v1; v2 must keep it.)

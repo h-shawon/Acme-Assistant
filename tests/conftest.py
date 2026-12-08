@@ -15,6 +15,7 @@ _ISOLATED_NAMES = {
     "SQLITE_PATH",
     "CHROMA_PATH",
     "OUTBOX_PATH",
+    "AUDIT_PATH",
 }
 
 

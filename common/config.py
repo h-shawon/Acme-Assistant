@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     chroma_path: Path = Path("chroma")
     # send_email writes JSON files here; never real email.
     outbox_path: Path = Path("outbox")
+    # v2 only: JSON-lines audit log (git-ignored).
+    audit_path: Path = Path("audit.log")
 
     # v2 only: HMAC keys. Optional here so v1 and unit tests run without them;
     # v2 code must refuse to start if they are missing.

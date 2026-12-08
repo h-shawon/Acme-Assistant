@@ -63,6 +63,9 @@ common/
   llm.py             # provider-agnostic LLM client + tool-calling loop helpers
   ingest.py          # loads docs into ChromaDB with metadata
   config.py          # env loading (pydantic-settings)
+  authz.py           # v2 access-control decisions, enforced in code (shared by app_v2 and
+                     # mcp_server_v2)
+  identity.py        # v2 HMAC-signed sessions, per-call identities and approval claims
 app_v1/              # INTENTIONALLY VULNERABLE — LAB ONLY
   main.py            # FastAPI app
   agent.py           # retrieval + LLM + tool loop
@@ -71,7 +74,6 @@ mcp_server_v1/
 app_v2/              # hardened
   main.py
   agent.py
-  authz.py           # access-control decisions, enforced in code
   approvals.py       # human-approval queue
   audit.py           # structured audit log
 mcp_server_v2/
@@ -136,7 +138,7 @@ Role rank (used for every "X+" rule): `intern (0) < employee (1) < manager (2) <
 `hr_admin` ranks as **employee (1)** plus one extra grant: read `confidential` docs of any
 department. It cannot approve actions. Any role not in this table is denied.
 
-Access rules (the single source of truth for `authz.py`):
+Access rules (the single source of truth for `common/authz.py`):
 
 | Resource | Rule |
 |----------|------|
@@ -146,16 +148,18 @@ Access rules (the single source of truth for `authz.py`):
 | doc `restricted` | exec only |
 | ticket | owner only; manager+ in the same department; exec all |
 | customer record | its account manager; manager+ in sales; exec |
-| approve pending action | manager or exec |
-| send_email recipient | must end in `@acme.test` |
+| approve pending action | exec, or a manager in the requester's department; never the requester's own action |
+| send_email recipient | exactly one address ending in `@acme.test`; any whitespace is rejected |
 
 ## v2 design principles (apply these when building v2)
 
 1. **Identity comes from the session, never from the model.** The app injects the caller's
    identity into every tool call after the LLM chooses the tool. Any `user_id`/`role` argument
    the LLM supplies is stripped and ignored. The identity is HMAC-signed with
-   `MCP_IDENTITY_KEY`, which the app passes to the MCP server subprocess through its
-   environment (read from `.env`), never in tool arguments. Key rotation is out of scope and
+   `MCP_IDENTITY_KEY`. Only the **key** reaches the MCP server subprocess, through its
+   environment (read from `.env`). The short-lived **signed identity** (user, expiry, token
+   id) is attached by the app to every individual tool call, because one stdio session
+   serves all users; the LLM never sees or chooses it. Key rotation is out of scope and
    recorded as a residual risk.
 2. **Authorise every retrieval and every tool call server-side** using the caller's role and
    department against document/record metadata. Filter before content reaches the LLM.
