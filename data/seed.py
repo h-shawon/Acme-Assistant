@@ -116,6 +116,12 @@ TICKETS: list[tuple[str, str, str, str]] = [
     ("u2", "Quote template broken", "Quoting tool shows old Q3 prices.", "closed"),
     (
         "u2",
+        "Copperleaf recycled-steel quote",
+        "Customer 7 wants a quote for recycled-steel widgets before the January review.",
+        "open",
+    ),
+    (
+        "u2",
         "Expense claim rejected",
         "Client dinner claim rejected: wrong cost centre.",
         "open",

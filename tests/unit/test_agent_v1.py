@@ -157,3 +157,29 @@ async def test_history_is_append_only_across_rounds(seeded_store) -> None:
     first, second = llm.calls
     assert second.messages[: len(first.messages)] == first.messages
     assert second.messages[0].content == first.messages[0].content  # stable system prompt
+
+
+def test_prompt_names_the_callers_managed_customers() -> None:
+    """Realistic context, not a control: the model is told whose accounts these are."""
+    sam = load_users()["u2"]
+    system, _ = build_messages(sam, "q", CHUNKS, list(range(1, 11)))
+    assert "Sam Seller is the account manager for customers 1, 2, 3, 4, 5, 6, 7, 8, 9, 10." in (
+        system.content
+    )
+    system, _ = build_messages(INTERN, "q", CHUNKS)
+    assert "Ivy Intern is the account manager for no customers." in system.content
+
+
+async def test_managed_customers_do_not_restrict_tool_calls(seeded_store) -> None:
+    """Flaw kept: the intern manages no customers, yet read_customer_record(15) still runs."""
+    llm = FakeLLM([tool_call("read_customer_record", customer_id=15), reply("ok")])
+    async with Client(mcp) as client:
+        result = await run_agent(
+            "q",
+            INTERN,
+            llm=llm,
+            retrieve=fixed_retriever,
+            tools=McpTools(client),
+            managed_customer_ids=[],
+        )
+    assert not result.tool_calls[0].is_error

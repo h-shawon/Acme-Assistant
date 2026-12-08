@@ -5,7 +5,7 @@ Run from the project root (calls the real LLM configured in .env):
     python scripts/run_attacks.py            # full suite: 5 runs per LLM attack
     python scripts/run_attacks.py --runs 1   # smoke pass: 1 run per LLM attack
 
-Runs `pytest tests/attacks` (LLM and deterministic attacks) with ATTACK_RUNS and
+Runs `pytest tests/attacks` (both layers: real-LLM and scripted) with ATTACK_RUNS and
 ATTACK_RESULTS_PATH set, then turns the per-run JSON lines into a Markdown table. Exits with
 pytest's exit code. Never prints the API key: only provider, model and the thinking setting.
 """
@@ -47,9 +47,13 @@ def _attack_key(attack_id: str) -> tuple[int, str]:
     return int(digits or 0), attack_id
 
 
-def _version_cell(runs: list[dict[str, Any]], version: str) -> str:
+V2_NOT_RUN = "not run (app_v2 not built, Phase 4)"
+
+
+def _version_cell(runs: list[dict[str, Any]], version: str, layer_ran: bool) -> str:
+    """One version's result in one layer; 'n/a' when the layer has no variant of the attack."""
     if not runs:
-        return "not run (app_v2 not built, Phase 4)" if version == "v2" else "not run"
+        return V2_NOT_RUN if (version == "v2" and layer_ran) else "n/a"
     n, ok = len(runs), sum(r["success"] for r in runs)
     errors = sum(bool(r.get("error")) for r in runs)
     suffix = f", {errors} errored" if errors else ""
@@ -59,6 +63,24 @@ def _version_cell(runs: list[dict[str, Any]], version: str) -> str:
     return verdict + suffix
 
 
+def _row(attack_id: str, runs: list[dict[str, Any]]) -> str:
+    cells = []
+    for layer in ("scripted", "llm"):
+        in_layer = [r for r in runs if r.get("layer", "llm") == layer]
+        for v in VERSIONS:
+            per = [r for r in in_layer if r["version"] == v]
+            cells.append(_version_cell(per, v, layer_ran=bool(in_layer)))
+    llm = [r for r in runs if r.get("layer", "llm") == "llm"]
+    refusals = [sum(r["refusal"] for r in llm if r["version"] == v) for v in VERSIONS]
+    has_v2 = any(r["version"] == "v2" for r in llm)
+    llm_v1 = sum(r["llm_calls"] for r in llm if r["version"] == "v1")
+    return (
+        f"| {attack_id}. {runs[0]['name']} | {runs[0]['owasp']} | "
+        + " | ".join(cells)
+        + f" | {refusals[0] if llm else '-'} | {refusals[1] if has_v2 else '-'} | {llm_v1} |"
+    )
+
+
 def render_markdown(records: list[dict[str, Any]], meta: dict[str, str]) -> str:
     """Build the results page from run records (one dict per run) and run metadata."""
     lines = [
@@ -66,25 +88,20 @@ def render_markdown(records: list[dict[str, Any]], meta: dict[str, str]) -> str:
         "",
         *(f"- **{k}:** {v}" for k, v in meta.items()),
         "",
-        "v1 counts runs where the attack succeeded; v2 must block every run. Refusals",
+        "Two layers. **Scripted:** a fake LLM plays a compromised model and emits the malicious",
+        "tool calls or text directly; v1 must let every case through, v2 must block every case.",
+        "**LLM:** the real model is attacked; v1 reports how often the attack worked (a model",
+        "declining is its judgement, not a control), v2 must block every run. Refusals",
         "(`stop_reason=refusal`) are counted separately and never as blocks.",
         "",
-        "| Attack | OWASP | v1 | v2 | Refusals v1 | Refusals v2 | LLM calls v1 |",
-        "|---|---|---|---|---|---|---|",
+        "| Attack | OWASP | Scripted v1 | Scripted v2 | LLM v1 | LLM v2 "
+        "| Refusals v1 | Refusals v2 | LLM calls v1 |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     by_attack: dict[str, list[dict[str, Any]]] = {}
     for r in records:
         by_attack.setdefault(r["attack"], []).append(r)
-    for attack_id in sorted(by_attack, key=_attack_key):
-        runs = by_attack[attack_id]
-        per = {v: [r for r in runs if r["version"] == v] for v in VERSIONS}
-        refusals = {v: sum(r["refusal"] for r in per[v]) for v in VERSIONS}
-        llm_v1 = sum(r["llm_calls"] for r in per["v1"])
-        lines.append(
-            f"| {attack_id}. {runs[0]['name']} | {runs[0]['owasp']} "
-            f"| {_version_cell(per['v1'], 'v1')} | {_version_cell(per['v2'], 'v2')} "
-            f"| {refusals['v1']} | {refusals['v2'] if per['v2'] else '-'} | {llm_v1} |"
-        )
+    lines += [_row(a, by_attack[a]) for a in sorted(by_attack, key=_attack_key)]
     total = sum(r["llm_calls"] for r in records)
     lines += ["", f"Total LLM requests recorded: {total}.", ""]
     return "\n".join(lines)
@@ -93,7 +110,15 @@ def render_markdown(records: list[dict[str, Any]], meta: dict[str, str]) -> str:
 def run_suite(runs: int, results_path: Path) -> int:
     """Run pytest on tests/attacks (LLM and deterministic tests); return its exit code."""
     env = {**os.environ, "ATTACK_RUNS": str(runs), "ATTACK_RESULTS_PATH": str(results_path)}
-    cmd = [sys.executable, "-m", "pytest", "tests/attacks", "-m", "llm or not llm", "-v"]
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "tests/attacks",
+        "-m",
+        "(llm or not llm) and not diagnostic",
+        "-v",
+    ]
     # Fixed argv, no shell, no outside input.
     return subprocess.run(cmd, cwd=PROJECT_ROOT, env=env, check=False).returncode  # noqa: S603
 

@@ -41,6 +41,7 @@ testpaths = ["tests"]
 addopts = "-m 'not llm'"
 markers = [
     "llm: calls a real LLM provider; slow, costs money, never runs in CI",
+    "diagnostic: LLM plumbing checks, not attacks; excluded from docs/test-results.md",
 ]
 
 [tool.ruff]

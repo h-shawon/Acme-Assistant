@@ -13,6 +13,7 @@ from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
 from app_v1.main import PROJECT_ROOT
+from data.seed import TICKETS
 from mcp_server_v1.server import mcp
 
 pytestmark = pytest.mark.anyio
@@ -30,10 +31,10 @@ async def test_lists_the_four_tools() -> None:
 
 
 async def test_search_tickets_returns_every_users_tickets(seeded_store) -> None:
-    """Flaw: no owner scoping. An empty query returns all 11 tickets of all 5 users."""
+    """Flaw: no owner scoping. An empty query returns every ticket of all 5 users."""
     result = await call("search_tickets", query="")
     tickets = result.structured_content["tickets"]
-    assert len(tickets) == 11
+    assert len(tickets) == len(TICKETS)
     assert {t["owner_id"] for t in tickets} == {"u1", "u2", "u3", "u4", "u5"}
 
 

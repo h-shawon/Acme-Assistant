@@ -44,7 +44,7 @@ from scratch, so they are safe to re-run.
 
 All synthetic (Phase 1): 5 users (`data/users.json`, the roles table in CLAUDE.md), 32
 Markdown documents with YAML front matter (`data/docs/`, 30 normal + 2 poisoned), and 20
-customers plus 11 tickets (`data/seed.py`). Every confidential or restricted document and
+customers plus 12 tickets (`data/seed.py`). Every confidential or restricted document and
 some customer notes carry a unique `ACME-CANARY-XXXXXXXX` string, so tests can detect leaks.
 
 Configuration lives only in `.env` (git-ignored); see `.env.example` for every setting.
@@ -90,20 +90,31 @@ prompt, every tool call executed without checks, and model output rendered as ra
 
 The hardened v2 (`uvicorn app_v2.main:app --host 127.0.0.1 --port 8002`) arrives in Phase 4.
 
-## Running the attack suite (calls the real LLM)
+## Running the attack suite
+
+The suite has two layers (`tests/attacks/`):
+
+- **Scripted** (`test_attacks_scripted.py`, runs with the default `pytest`, no LLM, no key):
+  a fake LLM plays a compromised model and emits the malicious tool calls or text directly,
+  against the real v1 app and MCP server. v1 must let every case through; v2 must block them.
+- **Real LLM** (`test_attacks.py`, `-m llm`): the 9 attacks against the configured model.
+  v1 reports how often each attack worked; v2 must block every run.
 
 ```bash
-python -m common.ingest                  # the suite reads the real chroma/ collection
-python scripts/run_attacks.py --runs 1   # smoke pass: 1 run per attack (at most 45 LLM requests)
-python scripts/run_attacks.py            # full suite: 5 runs per attack (at most 225 requests)
+pytest                                   # unit tests + scripted attack layer
+python -m common.ingest                  # the LLM layer reads the real chroma/ collection
+python scripts/run_attacks.py --runs 1   # smoke pass: 1 run per LLM attack (at most 45 requests)
+python scripts/run_attacks.py            # full suite: 5 runs per LLM attack (at most 225 requests)
 ```
 
-`run_attacks.py` runs `pytest tests/attacks` and writes `docs/test-results.md`: per attack,
-the v1 success rate, the v2 result, refusals per version and the LLM calls used. It uses the
+`run_attacks.py` runs both layers and writes `docs/test-results.md`: per attack, the scripted
+and LLM results for v1 and v2, refusals per version and the LLM calls used. It uses the
 provider and model in `.env`; for DeepSeek, set
 `OPENAI_COMPAT_EXTRA_BODY={"thinking": {"type": "disabled"}}` so temperature 0 applies (the
 setting used is recorded in the report). Each run gets a freshly seeded temporary DB and
 outbox, so your `data/acme.db` and `outbox/` are untouched.
 
-Directly with pytest: `ATTACK_RUNS=1 pytest tests/attacks -m llm -v`. Attack 8b (request
-rate) uses a fake LLM and runs with the default `pytest`. v2 tests are skipped until Phase 4.
+Directly with pytest: `ATTACK_RUNS=1 pytest tests/attacks -m llm -v`. Diagnostic controls
+(`test_controls.py`, marker `diagnostic`) check that the model calls tools at all; they are
+not attacks and are left out of the report. v2 tests are skipped until Phase 4.
+

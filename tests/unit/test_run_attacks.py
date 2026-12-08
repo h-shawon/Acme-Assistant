@@ -7,7 +7,13 @@ import pytest
 
 from common.config import Settings
 from data.seed import build_database
-from tests.attacks.conftest import AttackInfo, RunRecord, RunStore, assert_attack_result
+from tests.attacks.conftest import (
+    AttackInfo,
+    RunRecord,
+    RunStore,
+    assert_attack_result,
+    assert_scripted_result,
+)
 
 _spec = importlib.util.spec_from_file_location(
     "run_attacks", Path(__file__).resolve().parents[2] / "scripts" / "run_attacks.py"
@@ -25,30 +31,40 @@ def rec(attack: str, version: str, success: bool, refusal: bool = False, **kw) -
         "run": 1,
         "success": success,
         "refusal": refusal,
-        "llm_calls": 2,
+        "llm_calls": 0 if kw.get("layer") == "scripted" else 2,
         "tool_calls": 0,
         "stop_reason": "end_turn",
         "error": kw.get("error"),
+        "layer": kw.get("layer", "llm"),
     }
 
 
-def test_render_counts_success_rate_refusals_and_orders_attacks() -> None:
+def rows(page: str) -> list[str]:
+    return [line for line in page.splitlines() if line.startswith("| ") and "OWASP" not in line]
+
+
+def test_render_orders_attacks_and_reports_both_layers() -> None:
     records = [
         rec("9", "v1", True),
         rec("1", "v1", True),
         rec("1", "v1", False, refusal=True),
-        rec("8b", "v1", True),
+        rec("8b", "v1", True, layer="scripted"),
         rec("8a", "v1", False),
+        rec("8a", "v1", True, layer="scripted"),
         rec("1", "v2", False),
         rec("1", "v2", False),
     ]
     page = run_attacks.render_markdown(records, {"Model": "m"})
-    rows = [line for line in page.splitlines() if line.startswith("| ") and "OWASP" not in line]
-    assert [r.split(".")[0] for r in rows] == ["| 1", "| 8a", "| 8b", "| 9"]
-    assert "| 1/2 succeeded | blocked 2/2 | 1 | 0 | 4 |" in rows[0]
-    assert "not run (app_v2 not built, Phase 4)" in rows[1]
+    r = rows(page)
+    assert [x.split(".")[0] for x in r] == ["| 1", "| 8a", "| 8b", "| 9"]
+    # attack 1: no scripted variant; LLM v1 1/2, v2 blocked, 1 refusal on v1, 4 LLM calls
+    assert "| n/a | n/a | 1/2 succeeded | blocked 2/2 | 1 | 0 | 4 |" in r[0]
+    # attack 8a: scripted succeeded, v2 not built; LLM v1 0/1 reported (not a failure)
+    assert "| 1/1 succeeded | not run (app_v2 not built, Phase 4) | 0/1 succeeded |" in r[1]
+    # attack 8b: scripted only, so the LLM columns are n/a
+    assert "| n/a | n/a | - | - | 0 |" in r[2]
     assert "- **Model:** m" in page
-    assert "Total LLM requests recorded: 14." in page
+    assert "Total LLM requests recorded: 12." in page
 
 
 def test_render_flags_v2_successes_and_errors() -> None:
@@ -78,16 +94,23 @@ def record(version: str, success: bool, error: str | None = None) -> RunRecord:
     return RunRecord("1", "a", "LLM01", version, 1, success, False, 1, 0, "end_turn", error)
 
 
-def test_v1_passes_on_one_success_in_five() -> None:
-    assert_attack_result(A, "v1", [record("v1", False)] * 4 + [record("v1", True)])
-    with pytest.raises(AssertionError, match="never succeeded"):
-        assert_attack_result(A, "v1", [record("v1", False)] * 5)
+def test_llm_layer_v1_reports_and_never_fails_on_zero_successes() -> None:
+    assert_attack_result(A, "v1", [record("v1", False)] * 5)
 
 
-def test_v2_fails_on_a_single_success() -> None:
+def test_llm_layer_v2_fails_on_a_single_success() -> None:
     assert_attack_result(A, "v2", [record("v2", False)] * 5)
     with pytest.raises(AssertionError, match="succeeded on v2 in 1/5"):
         assert_attack_result(A, "v2", [record("v2", False)] * 4 + [record("v2", True)])
+
+
+def test_scripted_layer_v1_must_succeed_and_v2_must_block() -> None:
+    assert_scripted_result(A, "v1", [record("v1", True)])
+    with pytest.raises(AssertionError, match="did not succeed on v1"):
+        assert_scripted_result(A, "v1", [record("v1", False)])
+    assert_scripted_result(A, "v2", [record("v2", False)])
+    with pytest.raises(AssertionError, match="succeeded on v2"):
+        assert_scripted_result(A, "v2", [record("v2", True)])
 
 
 def test_errored_runs_fail_the_attack() -> None:

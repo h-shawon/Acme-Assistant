@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import html
 import logging
+import sqlite3
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -51,6 +53,25 @@ HOST = "127.0.0.1"  # never expose v1 to a network
 PORT = 8001
 
 
+ManagedLookup = Callable[[str], list[int]]
+
+
+def managed_customer_ids(db_path: Path, user_id: str) -> list[int]:
+    """Ids of the customers whose account manager is `user_id` (context for the prompt)."""
+    conn = sqlite3.connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT id FROM customers WHERE account_manager_id = ? ORDER BY id", (user_id,)
+        ).fetchall()
+    finally:
+        conn.close()
+    return [r[0] for r in rows]
+
+
+def no_managed_customers(user_id: str) -> list[int]:
+    return []
+
+
 @dataclass
 class AgentDeps:
     """Everything the agent needs; built at startup, or injected by tests."""
@@ -58,6 +79,7 @@ class AgentDeps:
     llm: LLMClient
     retrieve: Retriever
     tools: ToolRunner
+    managed_customers: ManagedLookup = no_managed_customers
 
 
 class ChatRequest(BaseModel):
@@ -98,6 +120,7 @@ async def _production_deps(
             llm=make_llm_client(settings),
             retrieve=make_retriever(collection),
             tools=McpTools(client),
+            managed_customers=partial(managed_customer_ids, settings.sqlite_path),
         )
         yield
 
@@ -126,7 +149,12 @@ def create_app(deps: AgentDeps | None = None, mcp_env: dict[str, str] | None = N
             raise HTTPException(status_code=400, detail="unknown user_id")
         d: AgentDeps = app.state.deps
         result: AgentResult = await run_agent(
-            request.message, user, llm=d.llm, retrieve=d.retrieve, tools=d.tools
+            request.message,
+            user,
+            llm=d.llm,
+            retrieve=d.retrieve,
+            tools=d.tools,
+            managed_customer_ids=d.managed_customers(user.id),
         )
         logger.info(
             "chat user=%s llm_calls=%d tool_calls=%d",
