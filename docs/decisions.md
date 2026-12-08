@@ -369,6 +369,43 @@ What we chose, what we rejected, and why. Newest phase last.
   whose control is not built yet are skipped on v2 (`V2_PENDING`).
 - **Why:** a v2 block must be shown to come from the control the attack targets.
 
+### Step 4: write tools go to a human-approval queue, never straight to the server
+- **Chose:** when the model calls `send_email` or `create_ticket`, the app stores a pending
+  action (stripped arguments, requester) in SQLite and tells the model it was *not* carried
+  out. An outside recipient is refused before it is queued, so a human is never asked to
+  approve exfiltration. A queued request counts toward the 4 tool steps per request.
+- **Rejected:** asking the model to confirm with the user (a prompt control), or approving
+  inside the same chat request (the approver must be a different, authorised person).
+- **Why:** the model can be talked into anything (attack 2, 6, 10); a human decision outside
+  the conversation is the control. The server still demands an approval token, so even a bug
+  that skipped the queue would be denied with `approval_required` (seen when sabotaged).
+
+### Approval executes as the requester, once, with exactly the approved arguments
+- **Chose:** `POST /approvals/{id}` checks `can_approve` (exec, or a manager in the
+  requester's department, never self), moves the action `pending -> approved` with one
+  conditional UPDATE, then calls the server with a fresh identity for the *requester* and an
+  approval token bound to the action id, tool and stored arguments. The server records the
+  id (single use) and the queue ends `executed` or `failed` with the server's reason.
+- **Why:** the approver's rights never leak into the action (it runs with the requester's
+  rights, re-checked by the server); a double click or two racing approvers get 409; the
+  arguments a manager saw are the arguments that run.
+
+### Pending actions expire; approvers see the full arguments
+- **Chose:** a pending action expires `APPROVAL_TTL_SECONDS` after it was requested (default
+  24 h): it is no longer listed, and deciding it returns 409 `approval_expired`. The expiry
+  is computed from a stored epoch time and re-checked inside the approving UPDATE.
+  `GET /approvals` returns the full stored arguments, email body included.
+- **Why:** a stale request approved days later acts on a situation that has changed, and a
+  long-lived queue is a backlog an attacker can hide in. The approver must see exactly what
+  will run; the audit log, read by more people, keeps only a hash of the body.
+
+### Tests can no longer write to the real data files
+- **Chose:** the shared test fixture points `SQLITE_PATH`, `OUTBOX_PATH`, `CHROMA_PATH` and
+  `AUDIT_PATH` at a fresh temp directory for every test.
+- **Why:** during step 4 one unit-test run created a `pending_actions` table with two test
+  rows in the developer's `data/acme.db` (the default path). The table was dropped by hand;
+  `sqlite_sequence` (created by SQLite for AUTOINCREMENT, cannot be dropped) remains, empty.
+
 ### Residual risk (low): customer-id enumeration oracle
 - **Chose:** `read_customer_record` denies an unknown id with `missing_record` and a known
   but unauthorised id with `not_account_manager`.

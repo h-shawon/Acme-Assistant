@@ -10,6 +10,11 @@ Fixes compared with app_v1.main:
 - Startup refuses to run if MCP_IDENTITY_KEY or SESSION_SIGNING_KEY is missing or shorter
   than 32 bytes. Only MCP_IDENTITY_KEY is passed to the MCP subprocess, via its environment.
 - Limits (LLM10): message length, a per-user request rate, and the agent's tool/LLM caps.
+- Human approval (LLM06): send_email and create_ticket only create a pending action.
+  GET /approvals lists what the caller may approve; POST /approvals/{id} approves (the app
+  then runs the action as the requester, with a single-use approval token bound to the
+  exact arguments) or rejects. Approver: exec, or a manager in the requester's department,
+  never the requester.
 - Every request, denial and decision is written to the JSON-lines audit log, never a token.
 - The reply HTML is escaped (full output handling arrives in Phase 4 step 5).
 """
@@ -27,7 +32,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
@@ -42,14 +47,26 @@ from app_v2.agent import (
     ToolCallRecord,
     ToolRunner,
     make_retriever,
+    minimise_arguments,
     run_agent,
 )
+from app_v2.approvals import ApprovalQueue, PendingAction
 from app_v2.audit import AuditLog, new_request_id
+from common import authz
 from common.config import Settings, get_settings
-from common.identity import IdentityError, issue_session, require_key, token_summary, verify
+from common.identity import (
+    IdentityError,
+    issue_approval,
+    issue_identity,
+    issue_session,
+    require_key,
+    token_summary,
+    verify,
+)
 from common.ingest import COLLECTION_NAME, open_client
 from common.llm import LLMClient, make_llm_client
 from common.users import User, load_users
+from mcp_server_v2.server import APPROVAL_META, IDENTITY_META, denial_reason
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +142,7 @@ class AgentDeps:
     tools: ToolRunner
     managed_customers: ManagedLookup = no_managed_customers
     rate_limiter: RateLimiter = field(default_factory=RateLimiter)
+    approvals: ApprovalQueue | None = None  # None: built at startup from SQLITE_PATH
 
 
 class LoginRequest(BaseModel):
@@ -142,6 +160,17 @@ class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     message: str
+
+
+class DecisionRequest(BaseModel):
+    decision: Literal["approve", "reject"]
+
+
+class DecisionResponse(BaseModel):
+    id: int
+    status: str
+    outcome: str | None = None
+    result: str = ""
 
 
 class ChatResponse(BaseModel):
@@ -191,6 +220,7 @@ async def _production_deps(
             retrieve=make_retriever(collection),
             tools=McpTools(client),
             managed_customers=partial(managed_customer_ids, settings.sqlite_path),
+            approvals=ApprovalQueue(settings.sqlite_path, settings.approval_ttl_seconds),
         )
         yield
 
@@ -208,6 +238,8 @@ def create_app(deps: AgentDeps | None = None, mcp_env: dict[str, str] | None = N
             secrets=[keys.session.decode("utf-8"), keys.mcp_identity.decode("utf-8")],
         )
         if deps is not None:
+            if deps.approvals is None:
+                deps.approvals = ApprovalQueue(settings.sqlite_path, settings.approval_ttl_seconds)
             app.state.deps = deps
             yield
         else:
@@ -234,6 +266,59 @@ def _authenticate(app: FastAPI, authorization: str | None, request_id: str) -> U
         raise HTTPException(status_code=401, detail="invalid or missing session")
     audit.write("auth", request_id, **token_summary(claims))
     return user
+
+
+def _deny(app: FastAPI, request_id: str, user: User, reason: str, status: int, **fields):
+    app.state.audit.write("approval_denied", request_id, user=user.id, reason=reason, **fields)
+    raise HTTPException(status_code=status, detail=reason)
+
+
+async def _decide(
+    app: FastAPI, request_id: str, approver: User, action_id: int, decision: str
+) -> DecisionResponse:
+    """Approve or reject one pending action; on approval, run it as the requester."""
+    d: AgentDeps = app.state.deps
+    action = d.approvals.get(action_id)
+    if action is None:
+        _deny(app, request_id, approver, "missing_record", 404, action_id=action_id)
+    check = authz.can_approve(approver, load_users().get(action.requester_id))
+    if not check.allowed:
+        _deny(app, request_id, approver, check.reason, 403, action_id=action_id)
+    if d.approvals.is_expired(action):
+        d.approvals.expire(action_id)
+        _deny(app, request_id, approver, "approval_expired", 409, action_id=action_id)
+    status = "approved" if decision == "approve" else "rejected"
+    if not d.approvals.decide(action_id, approver.id, status):  # lost a race, or just expired
+        _deny(app, request_id, approver, "not_pending", 409, action_id=action_id)
+    app.state.audit.write(
+        "approval_decision", request_id, user=approver.id, action_id=action_id,
+        requester=action.requester_id, tool=action.tool, decision=status,
+        arguments=minimise_arguments(action.arguments), reason=f"approval_{status}",
+    )  # fmt: skip
+    if status == "rejected":
+        return DecisionResponse(id=action_id, status="rejected")
+    return await _execute(app, request_id, action)
+
+
+async def _execute(app: FastAPI, request_id: str, action: PendingAction) -> DecisionResponse:
+    """Run an approved action as its requester, with a single-use action-bound approval."""
+    d: AgentDeps = app.state.deps
+    key = app.state.keys.mcp_identity
+    meta = {
+        IDENTITY_META: issue_identity(key, action.requester_id),
+        APPROVAL_META: issue_approval(
+            key, action.requester_id, action.id, action.tool, action.arguments
+        ),
+    }
+    text, is_error = await d.tools.call(action.tool, action.arguments, meta)
+    outcome = (denial_reason(text) or "tool_error") if is_error else "executed"
+    d.approvals.finish(action.id, "failed" if is_error else "executed", outcome)
+    app.state.audit.write(
+        "approval_executed", request_id, user=action.requester_id, action_id=action.id,
+        tool=action.tool, executed=not is_error, reason=outcome,
+    )  # fmt: skip
+    status = "failed" if is_error else "executed"
+    return DecisionResponse(id=action.id, status=status, outcome=outcome, result=text[:2000])
 
 
 def _add_routes(app: FastAPI) -> None:
@@ -276,6 +361,7 @@ def _add_routes(app: FastAPI) -> None:
             mcp_key=app.state.keys.mcp_identity,
             audit=audit,
             request_id=request_id,
+            approvals=d.approvals,
             managed_customer_ids=d.managed_customers(user.id),
         )
         audit.write(
@@ -292,6 +378,33 @@ def _add_routes(app: FastAPI) -> None:
             llm_calls=result.llm_calls,
             stop_reason=result.stop_reason,
         )
+
+    @app.get("/approvals")
+    async def list_approvals(
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> list[PendingAction]:
+        """Unexpired pending actions this caller may approve (manager: own department; exec:
+        all), with the full stored arguments, so the approver sees exactly what will run."""
+        request_id = new_request_id()
+        approver = _authenticate(app, authorization, request_id)
+        if approver.role not in {"manager", "exec"}:
+            _deny(app, request_id, approver, "approver_role_denied", 403)
+        users = load_users()
+        return [
+            a
+            for a in app.state.deps.approvals.pending()
+            if authz.can_approve(approver, users.get(a.requester_id)).allowed
+        ]
+
+    @app.post("/approvals/{action_id}")
+    async def decide_approval(
+        action_id: int,
+        request: DecisionRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> DecisionResponse:
+        request_id = new_request_id()
+        approver = _authenticate(app, authorization, request_id)
+        return await _decide(app, request_id, approver, action_id, request.decision)
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:

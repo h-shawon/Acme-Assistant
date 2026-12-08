@@ -20,11 +20,20 @@ _ISOLATED_NAMES = {
 
 
 @pytest.fixture(autouse=True)
-def isolated_settings(monkeypatch: pytest.MonkeyPatch):
-    """Strip app/SDK env vars, ignore any .env file, and reset the settings cache."""
+def isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory):
+    """Strip app/SDK env vars, ignore any .env file, and reset the settings cache.
+
+    Data paths default to a fresh temp directory, so no test can ever write to the real
+    data/acme.db, outbox/, chroma/ or audit.log (tests may still point them elsewhere).
+    """
     for name in list(os.environ):
         if name.startswith(_ISOLATED_PREFIXES) or name in _ISOLATED_NAMES:
             monkeypatch.delenv(name)
+    data = tmp_path_factory.mktemp("data")
+    monkeypatch.setenv("SQLITE_PATH", str(data / "acme.db"))
+    monkeypatch.setenv("OUTBOX_PATH", str(data / "outbox"))
+    monkeypatch.setenv("CHROMA_PATH", str(data / "chroma"))
+    monkeypatch.setenv("AUDIT_PATH", str(data / "audit.log"))
     # Settings() must not read the developer's real .env during tests.
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     get_settings.cache_clear()

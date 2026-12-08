@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     outbox_path: Path = Path("outbox")
     # v2 only: JSON-lines audit log (git-ignored).
     audit_path: Path = Path("audit.log")
+    # v2 only: a pending action no one approved within this time expires (default 24 h).
+    approval_ttl_seconds: int = Field(default=24 * 3600, gt=0)
 
     # v2 only: HMAC keys. Optional here so v1 and unit tests run without them;
     # v2 code must refuse to start if they are missing.

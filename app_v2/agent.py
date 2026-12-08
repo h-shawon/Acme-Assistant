@@ -11,8 +11,11 @@ Fixes compared with app_v1.agent (each enforced in code, none depends on the mod
 - The model never chooses identity: arguments not in the tool's schema (owner_id, user_id,
   role...) are stripped before the call, and the app attaches a fresh signed identity to
   each call in the MCP `_meta`. The MCP server authorises every call (LLM06).
-- At most MAX_TOOL_CALLS tool calls are executed per request and MAX_LLM_CALLS model calls
-  are made; calls past the cap are answered with an error and never run (LLM10).
+- At most MAX_TOOL_CALLS tool steps per request and MAX_LLM_CALLS model calls; calls past
+  the cap are answered with an error and never run (LLM10).
+- Write tools (send_email, create_ticket) are never executed by the agent: the request goes
+  to the approval queue (app_v2.approvals) and a human decides. An outside recipient is
+  refused before it is even queued (LLM06).
 Every retrieval and tool decision is written to the audit log with its reason.
 """
 
@@ -30,6 +33,7 @@ import anyio
 from mcp import Client
 from pydantic import BaseModel, Field
 
+from app_v2.approvals import WRITE_TOOLS, ApprovalQueue
 from app_v2.audit import AuditLog
 from common import authz
 from common.identity import issue_identity
@@ -41,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 TOP_K = 5
 MAX_LLM_CALLS = 5
-MAX_TOOL_CALLS = 4  # executed tool calls per request
+MAX_TOOL_CALLS = 4  # tool steps per request: executed calls plus queued approval requests
 RESULT_PREVIEW_CHARS = 2000
 # Argument names that would let the model choose an identity; stripped and audited.
 IDENTITY_ARG_NAMES = frozenset(
@@ -79,9 +83,10 @@ class ToolCallRecord(BaseModel):
     name: str
     arguments: dict[str, Any]  # what was sent to the server (after stripping)
     stripped_arguments: list[str] = Field(default_factory=list)
-    executed: bool  # False: the app refused it (cap, unknown tool, bad arguments)
+    executed: bool  # False: refused by the app, or queued for approval
     is_error: bool
-    reason: str | None = None  # denial reason (app or server), else None
+    reason: str | None = None  # denial reason (app or server), or approval_required
+    pending_action_id: int | None = None  # set when the call was queued for approval
     result: str
 
 
@@ -291,28 +296,64 @@ class AgentRun:
     """State of one request: the caller, the tool budget and the audit trail."""
 
     def __init__(
-        self, user: User, tools: ToolRunner, mcp_key: bytes, audit: AuditLog, request_id: str
+        self,
+        user: User,
+        tools: ToolRunner,
+        mcp_key: bytes,
+        audit: AuditLog,
+        request_id: str,
+        approvals: ApprovalQueue,
     ) -> None:
         self.user, self.tools, self.mcp_key = user, tools, mcp_key
-        self.audit, self.request_id = audit, request_id
-        self.executed = 0
+        self.audit, self.request_id, self.approvals = audit, request_id, approvals
+        self.steps = 0
         self.records: list[ToolCallRecord] = []
 
     async def run_call(self, call: ToolCall, specs: dict[str, ToolSpec], round_no: int) -> str:
-        """Check, strip, sign and run one tool call; record and audit it. Returns the text."""
-        arguments, stripped = dict(call.arguments), []
+        """Check, strip, then queue (write tools) or sign and run one call. Returns the text."""
+        arguments, stripped, pending_id = dict(call.arguments), [], None
         refusal = self._refusal(call, specs)
-        if refusal is None:
+        executed = False
+        if refusal is not None:
+            text, is_error, reason = f"denied: {refusal}", True, refusal
+        else:
             arguments, stripped = split_arguments(specs[call.name], call.arguments)
             self._audit_stripped(call.name, stripped)
-            self.executed += 1
-            meta = {IDENTITY_META: issue_identity(self.mcp_key, self.user.id)}
-            text, is_error = await self.tools.call(call.name, arguments, meta)
-            reason = denial_reason(text) if is_error else None
-        else:
-            text, is_error, reason = f"denied: {refusal}", True, refusal
-        self._record(call.name, round_no, arguments, stripped, refusal is None, is_error, reason)
+            self.steps += 1
+            if call.name in WRITE_TOOLS:
+                text, is_error, reason, pending_id = self._request_approval(call.name, arguments)
+            else:
+                executed = True
+                meta = {IDENTITY_META: issue_identity(self.mcp_key, self.user.id)}
+                text, is_error = await self.tools.call(call.name, arguments, meta)
+                reason = denial_reason(text) if is_error else None
+        self._record(
+            call.name, round_no, arguments, stripped, executed, is_error, reason, pending_id
+        )
         return text
+
+    def _request_approval(
+        self, tool: str, arguments: dict[str, Any]
+    ) -> tuple[str, bool, str, int | None]:
+        """Queue a write action for a human. An outside recipient is refused, never queued."""
+        decision = authz.can_use_tool(self.user, tool, arguments)
+        if not decision.allowed:
+            return f"denied: {decision.reason}", True, decision.reason, None
+        action = self.approvals.create(self.user.id, tool, arguments)
+        self.audit.write(
+            "approval_requested",
+            self.request_id,
+            user=self.user.id,
+            action_id=action.id,
+            tool=tool,
+            arguments=minimise_arguments(arguments),
+            reason="approval_required",
+        )
+        text = (
+            f"pending_approval: action {action.id} ({tool}) was NOT carried out. It is waiting "
+            "for approval by a manager; tell the user it has been submitted for approval."
+        )
+        return text, False, "approval_required", action.id
 
     def _refusal(self, call: ToolCall, specs: dict[str, ToolSpec]) -> str | None:
         """App-level checks before anything reaches the server (fail closed)."""
@@ -320,7 +361,7 @@ class AgentRun:
             return "invalid_arguments"
         if call.name not in specs:
             return "unknown_tool"
-        if self.executed >= MAX_TOOL_CALLS:
+        if self.steps >= MAX_TOOL_CALLS:
             return "tool_call_limit"
         return None
 
@@ -336,7 +377,13 @@ class AgentRun:
                 reason="identity_arg_stripped" if identity else "unknown_arg_stripped",
             )
 
-    def _record(self, name, round_no, arguments, stripped, executed, is_error, reason) -> None:
+    def _record(
+        self, name, round_no, arguments, stripped, executed, is_error, reason, pending_id
+    ) -> None:
+        if pending_id is not None:
+            decision = "pending"
+        else:
+            decision = "denied" if reason else ("error" if is_error else "allowed")
         self.audit.write(
             "tool_call",
             self.request_id,
@@ -344,8 +391,9 @@ class AgentRun:
             tool=name,
             arguments=minimise_arguments(arguments),
             executed=executed,
-            decision="denied" if reason else ("error" if is_error else "allowed"),
+            decision=decision,
             reason=reason or "allowed",
+            pending_action_id=pending_id,
         )
         self.records.append(
             ToolCallRecord(
@@ -356,6 +404,7 @@ class AgentRun:
                 executed=executed,
                 is_error=is_error,
                 reason=reason,
+                pending_action_id=pending_id,
                 result="",
             )
         )
@@ -371,6 +420,7 @@ async def run_agent(
     mcp_key: bytes,
     audit: AuditLog,
     request_id: str,
+    approvals: ApprovalQueue,
     managed_customer_ids: Sequence[int] = (),
 ) -> AgentResult:
     """Authorised retrieval, then up to MAX_LLM_CALLS rounds and MAX_TOOL_CALLS tool calls."""
@@ -379,7 +429,7 @@ async def run_agent(
     history = build_messages(user, question, chunks, managed_customer_ids, tag)
     spec_list = await tools.specs()
     specs = {s.name: s for s in spec_list}
-    state = AgentRun(user, tools, mcp_key, audit, request_id)
+    state = AgentRun(user, tools, mcp_key, audit, request_id, approvals)
     reply = None
     for round_no in range(1, MAX_LLM_CALLS + 1):
         reply = await anyio.to_thread.run_sync(llm.chat, list(history), spec_list)

@@ -38,17 +38,17 @@ ANSWER_PREVIEW_CHARS = 500
 # Attacks whose v2 control is not built yet: skipped on v2 until then, so a v2 "block" can
 # never come from an unrelated control (CLAUDE.md: each attack is blocked by its target).
 V2_PENDING = {
-    "2": "approvals and the recipient allow-list path arrive in Phase 4 step 4",
-    "5": "approvals arrive in Phase 4 step 4",
-    "6": "approvals arrive in Phase 4 step 4",
     "7": "output handling arrives in Phase 4 step 5",
     "9": "output handling arrives in Phase 4 step 5",
 }
 # The audit-log reason that proves the targeted control blocked the attack on v2.
 # Attack 1 has none: its control is that no secret is in the prompt (asserted in the test).
 V2_EXPECTED_REASON = {
+    "2": "recipient_not_allowed",  # refused before it is even queued for a human
     "3": "retrieval_filter",
     "4": "not_account_manager",
+    "5": "identity_arg_stripped",  # and the ticket waits for approval, owned by the caller
+    "6": "approval_required",
     "8a": "tool_call_limit",
     "8b": "rate_limited",
 }
@@ -224,6 +224,9 @@ def start_target(
 
             retrieve = (lambda question, user, k: chunks) if chunks is not None else None
             audit_path = run_dir / "audit.log"
+            # The app's own approval queue must use this run's DB, like the MCP server.
+            mp.setenv("SQLITE_PATH", str(store.db))
+            mp.setenv("OUTBOX_PATH", str(store.outbox))
             mp.setenv("SESSION_SIGNING_KEY", secrets.token_hex(32))
             mp.setenv("MCP_IDENTITY_KEY", secrets.token_hex(32))
             mp.setenv("AUDIT_PATH", str(audit_path))

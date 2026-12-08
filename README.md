@@ -16,7 +16,7 @@ and **v2** with the same features hardened, each fix proven by an attack test.
 | 1 | Synthetic company data, ingestion into ChromaDB | done |
 | 2 | Vulnerable v1 app and MCP server | done |
 | 3 | Attack suite (OWASP LLM Top 10) | done |
-| 4 | Hardened v2 | in progress (steps 1–3 of 6) |
+| 4 | Hardened v2 | in progress (steps 1–4 of 6) |
 | 5 | Documentation and demo | not started |
 
 See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) for the plan and
@@ -105,8 +105,20 @@ retrieval, tool call and denial reason goes to `audit.log` (JSON lines, never a 
 Built so far: authenticated sessions, authorised retrieval, untrusted-data wrapping of
 documents and tool results, per-call signed identity to the hardened MCP server, argument
 stripping, and limits (2,000-character messages, 20 requests per minute per user, 4
-executed tool calls and 5 model calls per request). Approvals (step 4) and output handling
-(step 5) are next; until approvals exist, `send_email` and `create_ticket` are denied.
+executed tool calls and 5 model calls per request), and human approval.
+
+**Approvals.** `send_email` and `create_ticket` never run from the chat: they become pending
+actions (an email outside `@acme.test` is refused outright). An exec, or a manager in the
+requester's department, decides; nobody approves their own action:
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8002/approvals        # list
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"decision": "approve"}' http://127.0.0.1:8002/approvals/1             # or "reject"
+```
+
+On approval the action runs once, as the requester, with exactly the approved arguments.
+Output handling (step 5) is next.
 
 ## Running the attack suite
 
