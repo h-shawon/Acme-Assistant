@@ -15,7 +15,7 @@ and **v2** with the same features hardened, each fix proven by an attack test.
 | 0 | Scaffold: config, LLM client, fake LLM, tooling | done |
 | 1 | Synthetic company data, ingestion into ChromaDB | done |
 | 2 | Vulnerable v1 app and MCP server | done |
-| 3 | Attack suite (OWASP LLM Top 10) | built; awaiting LLM run |
+| 3 | Attack suite (OWASP LLM Top 10) | done |
 | 4 | Hardened v2 | not started |
 | 5 | Documentation and demo | not started |
 
