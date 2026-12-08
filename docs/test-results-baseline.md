@@ -1,4 +1,7 @@
-# Attack suite results
+# Historic v1 baseline (Phase 3, before v2 existed)
+
+Kept for reference: the v1 run that Phase 4 started from. The v2 cells say "not run" because
+v2 had not been built yet. The current results are in [test-results.md](test-results.md).
 
 - **Date:** 2026-12-08
 - **Provider:** openai_compatible

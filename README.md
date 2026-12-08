@@ -16,7 +16,7 @@ flowchart LR
     B["Browser<br/>(nonce CSP)"] -- "Bearer session" --> API["POST /chat<br/>session, limits"]
     API --> RET["Authorised retrieval<br/>where-filter + post-check"]
     RET --> CH[("ChromaDB")]
-    RET -- "authorised chunks<br/>as untrusted data" --> AG["Agent loop<br/>strip identity args,<br/>4 tool steps"]
+    RET -- "authorised chunks<br/>as untrusted data" --> AG["Agent loop<br/>strip identity args,<br/>max 4 tool calls"]
     AG <--> LLM["LLM API"]
     AG -- "read tools +<br/>signed identity" --> SRV["MCP server v2<br/>re-authorises every call"]
     AG -- "write tools" --> Q["Approval queue"]

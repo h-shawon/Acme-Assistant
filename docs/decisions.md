@@ -508,20 +508,3 @@ What we chose, what we rejected, and why. Newest phase last.
   is an authenticated insider (the intern) attacking through the assistant; the controls
   proven are that `/chat` ignores `user_id` in the body and rejects tampered or expired
   tokens. Real deployments put an identity provider here.
-
-## TODO
-
-- [ ] **Phase 4, step 6:** build attack 10 (stored prompt injection via ticket text, LLM01),
-      scripted + LLM, against v1 and v2.
-- [x] **Phase 4, step 3:** cap 4 *executed* tool calls per request; attack 8a counts executed
-      calls only (`catalogue.too_much_work`), so denied calls past the cap are not counted.
-
-- [x] **Phase 4 (step 3; remaining attacks as their controls land):** enable v2 in `tests/attacks/conftest.py` (`version` fixture and
-      `start_target` skip it) and extend `assert_attack_result` to check the audit-log reason
-      for each attack, so a v2 block is proven to come from the control the attack targets.
-- [x] **Phase 4 (check built in step 1, wired into v2 startup in step 3):** v2 must refuse
-      to start if `MCP_IDENTITY_KEY` or `SESSION_SIGNING_KEY` is missing or shorter than 32
-      bytes. (Both are optional in `Settings` so that v1 and the
-      unit tests run without v2 secrets; the check belongs in v2's startup.)
-- [x] **Phase 2:** the agent loop must answer a `ToolCall` with `arguments_error` set with an
-      `is_error` tool result and never execute it. (Done in v1; v2 must keep it.)

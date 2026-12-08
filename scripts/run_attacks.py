@@ -63,11 +63,14 @@ def _attack_key(attack_id: str) -> tuple[int, str]:
     return int(digits or 0), attack_id
 
 
+# A layer ran this attack on v1 but has no v2 record: only happens in a partial run,
+# e.g. `--select "test_attack_7_ and v1"`. A full run always has both versions.
 V2_NOT_RUN = "not run"
 
 
 def _version_cell(runs: list[dict[str, Any]], version: str, layer_ran: bool) -> str:
-    """One version's result in one layer; 'n/a' when the layer has no variant of the attack."""
+    """One version's result in one layer; 'n/a' when the layer has no variant of the attack,
+    'not run' when v2 was left out of a partial (`--select`) run."""
     if not runs:
         return V2_NOT_RUN if (version == "v2" and layer_ran) else "n/a"
     n, ok = len(runs), sum(r["success"] for r in runs)

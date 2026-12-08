@@ -87,9 +87,10 @@ scripts/
 docs/
   BUILD_PLAN.md
   architecture.md
-  findings-raw.md    # my manual notes from attacking v1 by hand
-  findings.md        # pentest-style report on v1
+  findings-raw.md    # written by the project owner: manual notes from attacking v1 by hand
+  findings.md        # written by the project owner: pentest-style report on v1
   risk-assessment.md
+  running.md         # setup and usage details (the README has the short version)
   test-results.md    # before/after table
   decisions.md
 outbox/              # send_email writes here; never real email

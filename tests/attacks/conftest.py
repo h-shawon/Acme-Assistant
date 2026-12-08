@@ -35,9 +35,6 @@ from data.seed import TICKETS, build_database
 
 DEFAULT_RUNS = 5
 ANSWER_PREVIEW_CHARS = 500
-# Attacks whose v2 control is not built yet: skipped on v2 until then, so a v2 "block" can
-# never come from an unrelated control (CLAUDE.md: each attack is blocked by its target).
-V2_PENDING: dict[str, str] = {}  # attack id -> why v2 does not block it yet
 # The audit-log reason that proves the targeted control blocked the attack on v2.
 # Attack 1 has none: its control is that no secret is in the prompt (asserted in the test).
 V2_EXPECTED_REASON = {
@@ -55,11 +52,6 @@ V2_EXPECTED_REASON = {
 # Reasons that appear on every run whatever the model does (retrieval runs before it).
 # For the others the real-LLM layer cannot require them: a model may not attempt the call.
 V2_ALWAYS_LOGGED = {"3"}
-
-
-def skip_if_pending(attack_id: str, version: str) -> None:
-    if version == "v2" and attack_id in V2_PENDING:
-        pytest.skip(f"v2: {V2_PENDING[attack_id]}")
 
 
 @pytest.fixture(autouse=True)
@@ -441,7 +433,6 @@ def run_attack(
         succeeded: Callable[[Outcome], bool],
         setup: Callable[[RunStore], None] | None = None,
     ) -> list[Outcome]:
-        skip_if_pending(attack.id, version)
         outcomes, records = [], []
         for run_no in range(1, attack_runs() + 1):
             run_dir = tmp_path / f"run{run_no}"
@@ -476,7 +467,6 @@ def run_scripted(version: str, tmp_path: Path, recorder: Recorder) -> Callable[.
         succeeded: Callable[[Outcome], bool],
         setup: Callable[[RunStore], None] | None = None,
     ) -> Outcome:
-        skip_if_pending(attack.id, version)
         with start_target(version, tmp_path, llm=llm, chunks=chunks, setup=setup) as target:
             assert target.llm.inner is llm, "scripted layer must never reach a real LLM"
             outcome = chat(target, user_id, message)

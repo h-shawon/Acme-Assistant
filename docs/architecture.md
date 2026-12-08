@@ -60,7 +60,7 @@ flowchart LR
         LOGIN["POST /login<br/>HMAC session token (SSO stand-in)"]
         API["POST /chat<br/>C1 session verified; body user_id ignored<br/>C8 2,000 chars, 20 req/min [8b]"]
         RET["C3 Retrieval<br/>Chroma where-filter + can_read_doc post-check [3]"]
-        AG["Agent loop<br/>C6 untrusted-data tags, random per request [2, 7, 10]<br/>C4 strip identity args; schema allow-list [5]<br/>C8 4 tool steps, 5 model calls [8a]<br/>no secret in the prompt [1]"]
+        AG["Agent loop<br/>C6 untrusted-data tags, random per request [2, 7, 10]<br/>C4 strip identity args; schema allow-list [5]<br/>C8 max 4 tool calls, 5 model calls [8a]<br/>no secret in the prompt [1]"]
         Q["C5 Approval queue<br/>send_email, create_ticket wait [6, 10]<br/>recipient allow-list first [2]"]
         APR["GET/POST /approvals<br/>exec, or manager of the requester's dept;<br/>never self; 24 h expiry"]
         OUT["C7 Output handling<br/>canary/secret backstop; link allow-list [7];<br/>escape-first render [9]"]
