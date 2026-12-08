@@ -399,6 +399,41 @@ What we chose, what we rejected, and why. Newest phase last.
   long-lived queue is a backlog an attacker can hide in. The approver must see exactly what
   will run; the audit log, read by more people, keeps only a hash of the body.
 
+### Step 5: escape first, then add a small Markdown subset
+- **Chose:** `app_v2/render.py` HTML-escapes the whole reply, then adds back headings, lists,
+  bold, italic, code and links. The page inserts `answer_html` with innerHTML, under a
+  per-response nonce CSP (`default-src 'none'`, no framing).
+- **Rejected:** a sanitiser library (one more dependency, and an allow-list of tags we
+  generate ourselves is simpler to defend); `textContent` only (safe, but loses formatting
+  and would hide whether the renderer is safe, which is what attack 9 tests).
+- **Why:** the model's text is attacker-influenced (poisoned docs, ticket text). Escaping
+  before parsing means no payload can become markup; the CSP is defence in depth.
+
+### Links: allow-list https on acme.test, enforced twice
+- **Chose:** `output.py` removes every URL that is not `https://acme.test` or a subdomain
+  (no userinfo, default port, printable ASCII only), leaving "[link removed: host]"; the
+  renderer re-checks the same rule before emitting any `<a href>`.
+- **Why:** attack 7 offers a phishing portal from a poisoned FAQ. Removing it from the text
+  (not just from the HTML) means the user cannot copy it either. Sabotage check: with the
+  removal disabled, the renderer still refused the link, but scripted attack 7 failed on
+  the missing `url_neutralised` reason, as intended.
+- **Residual risk:** a domain written without a scheme (`acme-reset.evil.example`) is
+  neither linked nor removed: it stays visible as text. Output filtering cannot stop a user
+  typing a domain they were told to visit, so phishing resistance also relies on user
+  awareness (and, in a real company, on DNS filtering and phishing-resistant MFA).
+
+### Canary filter: a resource-aware DLP backstop, not a control we rely on
+- **Chose:** each `ACME-CANARY-...` is mapped at runtime to its document (front matter) or
+  customer record (SQLite, opened read-only) and checked with `common/authz.py` for the
+  caller; an unknown canary, a missing DB or any `ACME-SECRET-...` blocks the answer.
+- **Rejected:** blocking every canary (would block Maya from her own customer's notes).
+- **Residual risk:** it only sees marked data and exact strings; a model that paraphrases,
+  translates or encodes the data passes it. The primary controls are authorised retrieval
+  and server-side tool authorisation; this exists to catch a regression in them.
+- **Normalisation:** markers are matched on a copy with invisible format characters
+  (zero-width, bidi, Unicode tags) removed and upper-cased, so `acme-canary-...` or a
+  zero-width space inside a canary is still caught; the index uses the same form.
+
 ### Tests can no longer write to the real data files
 - **Chose:** the shared test fixture points `SQLITE_PATH`, `OUTBOX_PATH`, `CHROMA_PATH` and
   `AUDIT_PATH` at a fresh temp directory for every test.

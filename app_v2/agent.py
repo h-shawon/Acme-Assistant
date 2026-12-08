@@ -120,7 +120,7 @@ def new_tag() -> str:
     return f"{TAG_PREFIX}_{secrets.token_hex(4)}"
 
 
-def _strip_format_chars(text: str) -> str:
+def strip_format_chars(text: str) -> str:
     """Drop invisible format characters (zero-width spaces, bidi controls, Unicode tags).
 
     They can hide a delimiter from the neutraliser (`</untrusted\u200b_data>`) or smuggle
@@ -136,7 +136,7 @@ def wrap_untrusted(kind: str, source: str, text: str, tag: str) -> str:
     (after removing invisible format characters) is neutralised anyway.
     """
     safe_source = re.sub(r"[^A-Za-z0-9_#.:-]", "_", source)
-    body = _DELIMITER.sub("[delimiter removed]", _strip_format_chars(text))
+    body = _DELIMITER.sub("[delimiter removed]", strip_format_chars(text))
     return f'<{tag} kind="{kind}" source="{safe_source}">\n{body}\n</{tag}>'
 
 

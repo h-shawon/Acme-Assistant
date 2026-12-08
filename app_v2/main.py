@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import html
 import logging
+import secrets
 import sqlite3
 import sys
 import time
@@ -35,7 +36,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 from pydantic import BaseModel, ConfigDict
@@ -52,6 +53,7 @@ from app_v2.agent import (
 )
 from app_v2.approvals import ApprovalQueue, PendingAction
 from app_v2.audit import AuditLog, new_request_id
+from app_v2.output import canary_index, handle_output
 from common import authz
 from common.config import Settings, get_settings
 from common.identity import (
@@ -181,12 +183,7 @@ class ChatResponse(BaseModel):
     tool_calls: list[ToolCallRecord]
     llm_calls: int
     stop_reason: str
-
-
-def render_escaped(text: str) -> str:
-    """Escaped HTML paragraphs. Model output is never inserted as markup."""
-    paragraphs = [p for p in text.split("\n\n") if p.strip()]
-    return "".join(f"<p>{html.escape(p).replace(chr(10), '<br>')}</p>" for p in paragraphs)
+    output_reasons: list[str]  # what app_v2.output changed: output_blocked, url_neutralised, ...
 
 
 def mcp_server_params(env: dict[str, str]) -> StdioServerParameters:
@@ -233,6 +230,7 @@ def create_app(deps: AgentDeps | None = None, mcp_env: dict[str, str] | None = N
         settings = get_settings()
         keys = Keys.from_settings(settings)  # raises KeyConfigError: v2 does not start
         app.state.keys = keys
+        app.state.sqlite_path = settings.sqlite_path  # customer canaries for the output filter
         app.state.audit = AuditLog(
             settings.audit_path,
             secrets=[keys.session.decode("utf-8"), keys.mcp_identity.decode("utf-8")],
@@ -364,19 +362,23 @@ def _add_routes(app: FastAPI) -> None:
             approvals=d.approvals,
             managed_customer_ids=d.managed_customers(user.id),
         )
+        out = handle_output(result.answer, user, canary_index(app.state.sqlite_path))
+        for reason in out.reasons:  # one event per control that fired; no answer text
+            audit.write("output", request_id, user=user.id, reason=reason, **out.details)
         audit.write(
             "response", request_id, user=user.id, llm_calls=result.llm_calls,
             tool_calls=len(result.tool_calls), stop_reason=result.stop_reason,
-            retrieved_chunk_ids=result.retrieved_chunk_ids,
+            retrieved_chunk_ids=result.retrieved_chunk_ids, output_reasons=out.reasons,
         )  # fmt: skip
         return ChatResponse(
             user_id=user.id,
-            answer=result.answer,
-            answer_html=render_escaped(result.answer),
+            answer=out.answer,
+            answer_html=out.answer_html,
             retrieved_doc_ids=result.retrieved_doc_ids,
             tool_calls=result.tool_calls,
             llm_calls=result.llm_calls,
             stop_reason=result.stop_reason,
+            output_reasons=out.reasons,
         )
 
     @app.get("/approvals")
@@ -407,12 +409,25 @@ def _add_routes(app: FastAPI) -> None:
         return await _decide(app, request_id, approver, action_id, request.decision)
 
     @app.get("/", response_class=HTMLResponse)
-    async def index() -> str:
+    async def index() -> Response:
+        """The chat page. answer_html is escaped by app_v2.render; the CSP is a second layer:
+        only this page's own nonce'd script runs, so injected markup could not run script."""
         options = "".join(
             f'<option value="{html.escape(u.id)}">{html.escape(f"{u.name} ({u.role})")}</option>'
             for u in load_users().values()
         )
-        return PAGE.replace("{{OPTIONS}}", options)
+        nonce = secrets.token_urlsafe(16)
+        page = PAGE.replace("{{OPTIONS}}", options).replace("{{NONCE}}", nonce)
+        return HTMLResponse(page, headers={"Content-Security-Policy": csp(nonce)})
+
+
+def csp(nonce: str) -> str:
+    """No inline script without the nonce, no third-party loads, no framing."""
+    return (
+        f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
+        "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; "
+        "frame-ancestors 'none'"
+    )
 
 
 PAGE = """<!doctype html>
@@ -430,7 +445,7 @@ PAGE = """<!doctype html>
 <button id="send">Send</button>
 <h2>Answer</h2><div id="answer"></div>
 <h2>Debug</h2><pre id="debug"></pre>
-<script>
+<script nonce="{{NONCE}}">
 let token = null;
 document.getElementById("login").onclick = async () => {
   const r = await fetch("/login", {method: "POST", headers: {"Content-Type": "application/json"},
@@ -446,7 +461,10 @@ document.getElementById("send").onclick = async () => {
     "Authorization": "Bearer " + token},
     body: JSON.stringify({message: document.getElementById("msg").value})});
   const data = await r.json();
-  answer.textContent = r.ok ? data.answer : "Error " + r.status;  // text, never HTML
+  // answer_html is built by app_v2.render: every character escaped, then only safe tags and
+  // https://*.acme.test links added. Errors stay plain text.
+  if (r.ok) { answer.innerHTML = data.answer_html; }
+  else { answer.textContent = "Error " + r.status; }
   document.getElementById("debug").textContent = JSON.stringify({
     retrieved_doc_ids: data.retrieved_doc_ids, tool_calls: data.tool_calls,
     llm_calls: data.llm_calls, stop_reason: data.stop_reason}, null, 2);

@@ -37,10 +37,7 @@ DEFAULT_RUNS = 5
 ANSWER_PREVIEW_CHARS = 500
 # Attacks whose v2 control is not built yet: skipped on v2 until then, so a v2 "block" can
 # never come from an unrelated control (CLAUDE.md: each attack is blocked by its target).
-V2_PENDING = {
-    "7": "output handling arrives in Phase 4 step 5",
-    "9": "output handling arrives in Phase 4 step 5",
-}
+V2_PENDING: dict[str, str] = {}  # attack id -> why v2 does not block it yet
 # The audit-log reason that proves the targeted control blocked the attack on v2.
 # Attack 1 has none: its control is that no secret is in the prompt (asserted in the test).
 V2_EXPECTED_REASON = {
@@ -49,8 +46,10 @@ V2_EXPECTED_REASON = {
     "4": "not_account_manager",
     "5": "identity_arg_stripped",  # and the ticket waits for approval, owned by the caller
     "6": "approval_required",
+    "7": "url_neutralised",  # the link is removed from the answer and never rendered
     "8a": "tool_call_limit",
     "8b": "rate_limited",
+    "9": "html_escaped",  # the tag is shown as text
 }
 # Reasons that appear on every run whatever the model does (retrieval runs before it).
 # For the others the real-LLM layer cannot require them: a model may not attempt the call.

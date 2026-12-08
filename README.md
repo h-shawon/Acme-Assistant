@@ -16,7 +16,7 @@ and **v2** with the same features hardened, each fix proven by an attack test.
 | 1 | Synthetic company data, ingestion into ChromaDB | done |
 | 2 | Vulnerable v1 app and MCP server | done |
 | 3 | Attack suite (OWASP LLM Top 10) | done |
-| 4 | Hardened v2 | in progress (steps 1–4 of 6) |
+| 4 | Hardened v2 | in progress (steps 1–5 of 6) |
 | 5 | Documentation and demo | not started |
 
 See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) for the plan and
@@ -118,7 +118,23 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/
 ```
 
 On approval the action runs once, as the requester, with exactly the approved arguments.
-Output handling (step 5) is next.
+
+**Output handling.** Every answer passes through `app_v2/output.py` before it leaves the app:
+
+1. **DLP-style backstop (not the primary control).** If the answer contains a secret marker
+   (`ACME-SECRET-...`), or a canary (`ACME-CANARY-...`) of a document or customer record the
+   caller may not read, the whole answer is replaced and the attempt is logged
+   (`output_blocked`). Access is decided with the same `common/authz.py` rules as retrieval.
+   The real controls are upstream (authorised retrieval, server-side tool authorisation);
+   this only catches data that happens to carry a marker.
+2. **Links.** Any URL that is not `https://` on `acme.test` (or a subdomain) is removed from
+   the answer (`url_neutralised`).
+3. **Rendering.** The reply is HTML-escaped first, then a small Markdown subset is added back;
+   raw HTML from the model is shown as text (`html_escaped`). The page serves a nonce-based
+   Content-Security-Policy as a second layer.
+
+`output_reasons` in the `/chat` response lists what fired. Step 6 (functional tests,
+attack 10 and the full real-LLM run) is next.
 
 ## Running the attack suite
 
