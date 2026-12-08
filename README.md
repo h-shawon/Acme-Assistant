@@ -16,7 +16,7 @@ flowchart LR
     B["Browser<br/>(nonce CSP)"] -- "Bearer session" --> API["POST /chat<br/>session, limits"]
     API --> RET["Authorised retrieval<br/>where-filter + post-check"]
     RET --> CH[("ChromaDB")]
-    RET -- "authorised chunks<br/>as untrusted data" --> AG["Agent loop<br/>strip identity args,<br/>max 4 tool calls"]
+    RET -- "authorised chunks<br/>as untrusted data" --> AG["Agent loop<br/>strip identity args,<br/>max 4 tool calls per request,<br/>queued writes included"]
     AG <--> LLM["LLM API"]
     AG -- "read tools +<br/>signed identity" --> SRV["MCP server v2<br/>re-authorises every call"]
     AG -- "write tools" --> Q["Approval queue"]
@@ -44,7 +44,7 @@ Install uv on Linux/macOS with the line below; for Windows see the
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-git clone https://github.com/<your-user>/acme-assistant.git && cd acme-assistant
+git clone https://github.com/h-shawon/Acme-Assistant.git && cd Acme-Assistant
 uv venv --python 3.12 && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 uv pip install -e ".[dev]"
 pytest                          # offline: unit tests + scripted attacks, no key needed

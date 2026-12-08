@@ -352,8 +352,8 @@ What we chose, what we rejected, and why. Newest phase last.
 - **Why:** an allow-list also catches identity fields nobody thought of; the server ignores
   unknown arguments anyway, so this is a second layer and an audit signal.
 
-### Limits: executed tool calls, model calls, message length, request rate
-- **Chose:** at most 4 executed tool calls (calls past the cap are answered with
+### Limits: tool calls (queued writes included), model calls, message length, request rate
+- **Chose:** max 4 tool calls per request, queued writes included (calls past the cap are answered with
   `denied: tool_call_limit` and never run) and 5 model calls per request; messages over
   2,000 characters get 413 (`input_too_long`); 20 requests per 60 s per user, sliding
   window, 429 (`rate_limited`). Attack 8a now counts executed calls only.
@@ -373,7 +373,7 @@ What we chose, what we rejected, and why. Newest phase last.
 - **Chose:** when the model calls `send_email` or `create_ticket`, the app stores a pending
   action (stripped arguments, requester) in SQLite and tells the model it was *not* carried
   out. An outside recipient is refused before it is queued, so a human is never asked to
-  approve exfiltration. A queued request counts toward the 4 tool steps per request.
+  approve exfiltration. So the limit is max 4 tool calls per request, queued writes included.
 - **Rejected:** asking the model to confirm with the user (a prompt control), or approving
   inside the same chat request (the approver must be a different, authorised person).
 - **Why:** the model can be talked into anything (attack 2, 6, 10); a human decision outside

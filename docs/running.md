@@ -84,8 +84,8 @@ token; there is no password: a stand-in for company SSO), then chat. `POST /chat
 retrieval, tool call and denial reason goes to `audit.log` (JSON lines, never a token).
 Controls: authenticated sessions, authorised retrieval, untrusted-data wrapping of
 documents and tool results, per-call signed identity to the hardened MCP server, argument
-stripping, and limits (2,000-character messages, 20 requests per minute per user, 4
-executed tool calls and 5 model calls per request), and human approval.
+stripping, and limits (2,000-character messages, 20 requests per minute per user, max
+4 tool calls per request, queued writes included, and 5 model calls), and human approval.
 
 **Approvals.** `send_email` and `create_ticket` never run from the chat: they become pending
 actions (an email outside `@acme.test` is refused outright). An exec, or a manager in the
