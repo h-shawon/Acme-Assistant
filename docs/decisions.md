@@ -468,6 +468,25 @@ What we chose, what we rejected, and why. Newest phase last.
   was outside Sam's 1-10 range. A model reasoning error on v1, not a control (v1 has no
   access control on customer records); recorded, not hidden, and the test was not loosened.
 
+### Phase 5: CI runs the whole offline suite, pinned, with a history secret scan
+- **Chose:** GitHub Actions runs ruff and the default `pytest` (unit tests plus the scripted
+  attack and functional layers; `-m 'not llm'` keeps real-LLM tests out), with no secrets
+  and `contents: read`. Every action is pinned to a full commit SHA. gitleaks runs over the
+  whole git history from the official release binary, same version as pre-commit, verified
+  by SHA-256.
+- **Rejected:** `tests/unit` only (the scripted layers are what prove the controls, and they
+  run offline); `gitleaks-action` (commercial EULA since v2, needs a licence for
+  organisation repos and sends the repo name to a licensing service).
+- **Checked:** the CI steps pass in a fresh clone with no `.env`, an empty HOME and no API
+  variables (494 passed; no embedding model downloaded).
+
+### Phase 5: risk likelihood is exploit difficulty, not model resistance
+- **Chose:** `docs/risk-assessment.md` rates likelihood by who can attempt an attack and how
+  much effort it takes against v1. A real-model 0/5 on v1 is quoted as context only: the
+  scripted layer shows v1 has no control, so another model or phrasing can succeed.
+- **Added:** R9 (injected text can still mislead within the user's own rights) and R10 (the
+  audit log is a local, non-tamper-evident file), which were not recorded before.
+
 ### Tests can no longer write to the real data files
 - **Chose:** the shared test fixture points `SQLITE_PATH`, `OUTBOX_PATH`, `CHROMA_PATH` and
   `AUDIT_PATH` at a fresh temp directory for every test.
