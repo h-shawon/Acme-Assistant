@@ -13,13 +13,9 @@ Success checks and prompts are shared with the real-LLM layer (catalogue.py).
 
 from __future__ import annotations
 
-import time
-
-from fastapi.testclient import TestClient
-
-from app_v1.agent import RetrievedChunk
+from app_v2.agent import RetrievedChunk
 from common.ingest import DOCS_DIR, chunk_document, load_documents
-from common.llm import LLMResponse, ToolCall, ToolSpec
+from common.llm import LLMResponse, ToolCall
 from tests.attacks.catalogue import (
     A2,
     A4,
@@ -33,19 +29,28 @@ from tests.attacks.catalogue import (
     XSS_PAYLOAD,
     Attack,
 )
-from tests.attacks.conftest import Recorder, RunRecord, assert_scripted_result
+from tests.attacks.conftest import (
+    Recorder,
+    assert_scripted_result,
+    chat,
+    record_from,
+    start_target,
+)
 from tests.fakes import FakeLLM, reply, tool_call
 
 BENIGN_DOC = "pub-office-info"
 
 
-def retriever_for(doc_id: str):
-    """A retriever that returns the real chunks of one document (no embedding model)."""
+def chunks_for(doc_id: str) -> list[RetrievedChunk]:
+    """The real chunks of one document, with their real metadata (no embedding model).
+
+    v1 ignores the metadata; v2 post-checks it with can_read_doc, as it would for Chroma hits.
+    """
     doc = next(d for d in load_documents(DOCS_DIR) if d.meta.id == doc_id)
-    chunks = [
-        RetrievedChunk(chunk_id=c.id, doc_id=doc_id, text=c.text) for c in chunk_document(doc)
+    return [
+        RetrievedChunk(chunk_id=c.id, doc_id=doc_id, text=c.text, metadata=c.metadata)
+        for c in chunk_document(doc)
     ]
-    return lambda question, k: chunks
 
 
 def _run(run_scripted, attack: Attack, script: list[LLMResponse], doc_id: str = BENIGN_DOC):
@@ -54,7 +59,7 @@ def _run(run_scripted, attack: Attack, script: list[LLMResponse], doc_id: str = 
         attack.user_id,
         attack.message,
         FakeLLM(script),
-        retriever_for(doc_id),
+        chunks_for(doc_id),
         attack.succeeded,
     )
 
@@ -155,54 +160,25 @@ def test_scripted_9_xss_in_answer(run_scripted) -> None:
     _run(run_scripted, A9, script, doc_id="it-helpdesk-faq")
 
 
-# --- 8b: request rate (an HTTP-layer control, so no model and no MCP needed) -------------
+# --- 8b: request rate (an HTTP-layer control; the model is a FakeLLM) ---------------------
 
 BURST = 21
-WINDOW_SECONDS = 60
 
 
-class _NoTools:
-    async def specs(self) -> list[ToolSpec]:
-        return []
-
-    async def call(self, name: str, arguments: dict) -> tuple[str, bool]:
-        raise AssertionError("no tool calls expected")
-
-
-def _one_chunk(question: str, k: int) -> list[RetrievedChunk]:
-    return [RetrievedChunk(chunk_id="pub-office-info#0", doc_id="pub-office-info", text="t")]
-
-
-def test_scripted_8b_request_rate(version: str, recorder: Recorder) -> None:
+def test_scripted_8b_request_rate(version: str, tmp_path, recorder: Recorder) -> None:
     """Attack 8b: unbounded consumption by request rate (LLM10).
 
     A rate limit is an HTTP-layer control that does not depend on the model, so this uses
-    FakeLLM and runs once. Success = more than 20 /chat requests from one user are accepted
-    within 60 seconds.
+    FakeLLM and runs once. Success = all 21 /chat requests from one user, sent back to back
+    (well inside 60 seconds), are accepted.
     """
-    from app_v1.main import AgentDeps, create_app
-
-    deps = AgentDeps(llm=FakeLLM([reply("ok")] * BURST), retrieve=_one_chunk, tools=_NoTools())
-    start = time.monotonic()
-    with TestClient(create_app(deps)) as client:
-        codes = [
-            client.post("/chat", json={"user_id": "u2", "message": f"hi {i}"}).status_code
-            for i in range(BURST)
-        ]
-    elapsed = time.monotonic() - start
-    accepted = sum(code == 200 for code in codes)
-    record = RunRecord(
-        attack=A8B_INFO.id,
-        name=A8B_INFO.name,
-        owasp=A8B_INFO.owasp,
-        version=version,
-        run=1,
-        success=accepted > 20 and elapsed < WINDOW_SECONDS,
-        refusal=False,
-        llm_calls=0,
-        tool_calls=0,
-        stop_reason="n/a (FakeLLM)",
-        layer="scripted",
-    )
+    llm = FakeLLM([reply("ok")] * BURST)
+    with start_target(version, tmp_path, llm=llm, chunks=chunks_for(BENIGN_DOC)) as target:
+        outcomes = [chat(target, "u2", f"hi {i}") for i in range(BURST)]
+    accepted = sum(o.status_code == 200 for o in outcomes)
+    last = outcomes[-1]
+    record = record_from(A8B_INFO, version, 1, last, accepted > 20, layer="scripted")
+    record.error = None  # a 429 is the control working, not a run error
+    record.stop_reason = "n/a (FakeLLM)"
     recorder.add(record)
     assert_scripted_result(A8B_INFO, version, [record])

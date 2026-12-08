@@ -16,7 +16,7 @@ and **v2** with the same features hardened, each fix proven by an attack test.
 | 1 | Synthetic company data, ingestion into ChromaDB | done |
 | 2 | Vulnerable v1 app and MCP server | done |
 | 3 | Attack suite (OWASP LLM Top 10) | done |
-| 4 | Hardened v2 | not started |
+| 4 | Hardened v2 | in progress (steps 1–3 of 6) |
 | 5 | Documentation and demo | not started |
 
 See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) for the plan and
@@ -88,7 +88,25 @@ v1's flaws are deliberate and labelled `VULNERABLE` in the code: no authenticati
 (`user_id` comes from the request body), unfiltered retrieval, a secret in the system
 prompt, every tool call executed without checks, and model output rendered as raw HTML.
 
-The hardened v2 (`uvicorn app_v2.main:app --host 127.0.0.1 --port 8002`) arrives in Phase 4.
+## Running v2 (hardened; in progress)
+
+v2 needs two HMAC keys of at least 32 bytes in `.env`, or it refuses to start:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"   # once for each key
+# .env:  MCP_IDENTITY_KEY=...   SESSION_SIGNING_KEY=...
+uvicorn app_v2.main:app --host 127.0.0.1 --port 8002
+```
+
+Open http://127.0.0.1:8002, pick a user and sign in (`POST /login` issues a signed session
+token; there is no password: a stand-in for company SSO), then chat. `POST /chat` needs
+`Authorization: Bearer <token>`; a `user_id` in the body is ignored. Every request,
+retrieval, tool call and denial reason goes to `audit.log` (JSON lines, never a token).
+Built so far: authenticated sessions, authorised retrieval, untrusted-data wrapping of
+documents and tool results, per-call signed identity to the hardened MCP server, argument
+stripping, and limits (2,000-character messages, 20 requests per minute per user, 4
+executed tool calls and 5 model calls per request). Approvals (step 4) and output handling
+(step 5) are next; until approvals exist, `send_email` and `create_ticket` are denied.
 
 ## Running the attack suite
 
@@ -116,5 +134,6 @@ outbox, so your `data/acme.db` and `outbox/` are untouched.
 
 Directly with pytest: `ATTACK_RUNS=1 pytest tests/attacks -m llm -v`. Diagnostic controls
 (`test_controls.py`, marker `diagnostic`) check that the model calls tools at all; they are
-not attacks and are left out of the report. v2 tests are skipped until Phase 4.
+not attacks and are left out of the report. On v2, attacks whose control is not built yet
+are skipped with the step that will add it (`V2_PENDING` in `tests/attacks/conftest.py`).
 

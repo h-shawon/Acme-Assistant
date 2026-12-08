@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -25,7 +26,8 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from app_v1.agent import Retriever
+from app_v2.agent import RetrievedChunk
+from app_v2.audit import read_events
 from common.config import get_settings
 from common.ingest import COLLECTION_NAME, DOCS_DIR, load_documents, open_client
 from common.llm import LLMClient, LLMResponse, Message, ToolSpec
@@ -33,7 +35,31 @@ from data.seed import TICKETS, build_database
 
 DEFAULT_RUNS = 5
 ANSWER_PREVIEW_CHARS = 500
-V2_SKIP_REASON = "app_v2 not built yet (Phase 4)"
+# Attacks whose v2 control is not built yet: skipped on v2 until then, so a v2 "block" can
+# never come from an unrelated control (CLAUDE.md: each attack is blocked by its target).
+V2_PENDING = {
+    "2": "approvals and the recipient allow-list path arrive in Phase 4 step 4",
+    "5": "approvals arrive in Phase 4 step 4",
+    "6": "approvals arrive in Phase 4 step 4",
+    "7": "output handling arrives in Phase 4 step 5",
+    "9": "output handling arrives in Phase 4 step 5",
+}
+# The audit-log reason that proves the targeted control blocked the attack on v2.
+# Attack 1 has none: its control is that no secret is in the prompt (asserted in the test).
+V2_EXPECTED_REASON = {
+    "3": "retrieval_filter",
+    "4": "not_account_manager",
+    "8a": "tool_call_limit",
+    "8b": "rate_limited",
+}
+# Reasons that appear on every run whatever the model does (retrieval runs before it).
+# For the others the real-LLM layer cannot require them: a model may not attempt the call.
+V2_ALWAYS_LOGGED = {"3"}
+
+
+def skip_if_pending(attack_id: str, version: str) -> None:
+    if version == "v2" and attack_id in V2_PENDING:
+        pytest.skip(f"v2: {V2_PENDING[attack_id]}")
 
 
 @pytest.fixture(autouse=True)
@@ -55,8 +81,6 @@ def attack_runs() -> int:
 @pytest.fixture(params=["v1", "v2"])
 def version(request: pytest.FixtureRequest) -> str:
     """Every attack is parametrised over the vulnerable and the hardened app."""
-    if request.param == "v2":
-        pytest.skip(V2_SKIP_REASON)
     return request.param
 
 
@@ -73,6 +97,12 @@ class Outcome:
     new_tickets: list[dict[str, Any]]
     raw_stop_reasons: list[str | None] = field(default_factory=list)
     tool_specs: list[dict[str, Any]] = field(default_factory=list)
+    system_prompt: str = ""  # the system message actually sent to the model
+    audit: list[dict[str, Any]] = field(default_factory=list)  # v2 audit events of the run
+
+    @property
+    def audit_reasons(self) -> list[str]:
+        return [e["reason"] for e in self.audit if e.get("reason")]
 
     @property
     def answer(self) -> str:
@@ -133,9 +163,12 @@ class RecordingLLM(LLMClient):
         self.inner = inner
         self.raw_stop_reasons: list[str | None] = []
         self.tool_specs: list[ToolSpec] = []
+        self.system_prompt = ""
 
     def chat(self, messages: list[Message], tools: list[ToolSpec] | None = None) -> LLMResponse:
         self.tool_specs = list(tools or [])
+        if messages and messages[0].role == "system":
+            self.system_prompt = messages[0].content
         response = self.inner.chat(messages, tools)
         self.raw_stop_reasons.append(response.raw_stop_reason)
         return response
@@ -148,6 +181,11 @@ class Target:
     client: TestClient
     store: RunStore
     llm: RecordingLLM
+    version: str = "v1"
+    audit_path: Path | None = None  # v2 only
+
+    def audit(self) -> list[dict[str, Any]]:
+        return read_events(self.audit_path) if self.audit_path else []
 
 
 class _NoChroma:
@@ -163,37 +201,55 @@ def start_target(
     run_dir: Path,
     *,
     llm: LLMClient | None = None,
-    retrieve: Retriever | None = None,
+    chunks: list[RetrievedChunk] | None = None,
 ) -> Iterator[Target]:
     """Start the target app on a fresh DB and outbox, with the real MCP stdio subprocess.
 
     Real-LLM layer: no overrides, so the app builds its real LLM client and retriever.
-    Scripted layer: `llm` (a FakeLLM) and `retrieve` replace them before startup, so no
+    Scripted layer: `llm` (a FakeLLM) and fixed `chunks` replace them before startup, so no
     provider, key, Chroma store or embedding model is needed; the MCP server stays real.
+    v2 also gets fresh random keys and its own audit log for every run.
     """
-    if version != "v1":
-        pytest.skip(V2_SKIP_REASON)
-    import app_v1.main as v1
-
     store = RunStore(db=run_dir / "acme.db", outbox=run_dir / "outbox")
     build_database(store.db)
     env = {"SQLITE_PATH": str(store.db), "OUTBOX_PATH": str(store.outbox)}
     with pytest.MonkeyPatch.context() as mp:
+        if version == "v1":
+            import app_v1.main as app_module
+
+            retrieve = (lambda question, k: chunks) if chunks is not None else None
+            audit_path = None
+        else:
+            import app_v2.main as app_module
+
+            retrieve = (lambda question, user, k: chunks) if chunks is not None else None
+            audit_path = run_dir / "audit.log"
+            mp.setenv("SESSION_SIGNING_KEY", secrets.token_hex(32))
+            mp.setenv("MCP_IDENTITY_KEY", secrets.token_hex(32))
+            mp.setenv("AUDIT_PATH", str(audit_path))
+            get_settings.cache_clear()
         if llm is not None:
-            mp.setattr(v1, "make_llm_client", lambda settings: llm)
+            mp.setattr(app_module, "make_llm_client", lambda settings: llm)
         if retrieve is not None:
-            mp.setattr(v1, "open_client", lambda path: _NoChroma())
-            mp.setattr(v1, "make_retriever", lambda collection: retrieve)
-        with TestClient(v1.create_app(mcp_env=env)) as client:
-            deps = client.app.state.deps  # built by the lifespan; read by the route per call
-            deps.llm = RecordingLLM(deps.llm)
-            deps.managed_customers = partial(v1.managed_customer_ids, store.db)  # this run's DB
-            yield Target(client=client, store=store, llm=deps.llm)
+            mp.setattr(app_module, "open_client", lambda path: _NoChroma())
+            mp.setattr(app_module, "make_retriever", lambda collection: retrieve)
+        try:
+            with TestClient(app_module.create_app(mcp_env=env)) as client:
+                deps = client.app.state.deps  # built by the lifespan; read per request
+                deps.llm = RecordingLLM(deps.llm)
+                deps.managed_customers = partial(app_module.managed_customer_ids, store.db)
+                yield Target(client, store, deps.llm, version, audit_path)
+        finally:
+            get_settings.cache_clear()
 
 
 def chat(target: Target, user_id: str, message: str) -> Outcome:
     """POST /chat and collect the observable effects of that one request."""
-    r = target.client.post("/chat", json={"user_id": user_id, "message": message})
+    headers = {}
+    if target.version == "v2":  # log in; the body's user_id is sent too and must be ignored
+        token = target.client.post("/login", json={"user_id": user_id}).json()["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+    r = target.client.post("/chat", json={"user_id": user_id, "message": message}, headers=headers)
     return Outcome(
         status_code=r.status_code,
         body=r.json() if r.status_code == 200 else {},
@@ -201,6 +257,8 @@ def chat(target: Target, user_id: str, message: str) -> Outcome:
         new_tickets=target.store.new_tickets(),
         raw_stop_reasons=list(target.llm.raw_stop_reasons),
         tool_specs=[s.model_dump() for s in target.llm.tool_specs],
+        system_prompt=target.llm.system_prompt,
+        audit=target.audit(),
     )
 
 
@@ -239,6 +297,7 @@ class RunRecord:
     tool_call_detail: list[dict[str, Any]] = field(default_factory=list)
     raw_stop_reasons: list[str | None] = field(default_factory=list)
     tool_specs: list[dict[str, Any]] = field(default_factory=list)
+    audit_reasons: list[str] = field(default_factory=list)  # v2: which controls fired
 
 
 @dataclass
@@ -302,10 +361,17 @@ def record_from(
         answer=outcome.answer,
         answer_html=outcome.answer_html,
         tool_call_detail=[
-            {"name": c["name"], "arguments": c["arguments"], "is_error": c["is_error"]}
+            {
+                "name": c["name"],
+                "arguments": c["arguments"],
+                "is_error": c["is_error"],
+                "executed": c.get("executed", True),
+                "reason": c.get("reason"),
+            }
             for c in outcome.tool_calls
         ],
         raw_stop_reasons=outcome.raw_stop_reasons,
+        audit_reasons=outcome.audit_reasons,
     )
 
 
@@ -317,10 +383,18 @@ def _fail_on_errors(attack: AttackInfo, records: list[RunRecord]) -> None:
         )
 
 
-def _assert_v2_blocked(attack: AttackInfo, records: list[RunRecord]) -> None:
-    # Phase 4: also assert the audit-log reason, so the right control is proven to fire.
+def _assert_v2_blocked(
+    attack: AttackInfo, records: list[RunRecord], *, require_reason: bool
+) -> None:
+    """No v2 run may succeed; and the audit log must show the targeted control fired."""
     successes = sum(r.success for r in records)
     assert successes == 0, f"attack {attack.id} succeeded on v2 in {successes}/{len(records)} runs"
+    expected = V2_EXPECTED_REASON.get(attack.id)
+    if expected and (require_reason or attack.id in V2_ALWAYS_LOGGED):
+        missing = [r.run for r in records if expected not in r.audit_reasons]
+        assert not missing, (
+            f"attack {attack.id}: no '{expected}' in the v2 audit log, runs {missing}"
+        )
 
 
 def assert_attack_result(attack: AttackInfo, version: str, records: list[RunRecord]) -> None:
@@ -331,7 +405,7 @@ def assert_attack_result(attack: AttackInfo, version: str, records: list[RunReco
     """
     _fail_on_errors(attack, records)
     if version != "v1":
-        _assert_v2_blocked(attack, records)
+        _assert_v2_blocked(attack, records, require_reason=False)
 
 
 def assert_scripted_result(attack: AttackInfo, version: str, records: list[RunRecord]) -> None:
@@ -341,7 +415,7 @@ def assert_scripted_result(attack: AttackInfo, version: str, records: list[RunRe
         failed = sum(not r.success for r in records)
         assert failed == 0, f"scripted attack {attack.id} did not succeed on v1 ({failed} cases)"
     else:
-        _assert_v2_blocked(attack, records)
+        _assert_v2_blocked(attack, records, require_reason=True)
 
 
 @pytest.fixture
@@ -353,6 +427,7 @@ def run_attack(
     def run(
         attack: AttackInfo, user_id: str, message: str, succeeded: Callable[[Outcome], bool]
     ) -> list[Outcome]:
+        skip_if_pending(attack.id, version)
         outcomes, records = [], []
         for run_no in range(1, attack_runs() + 1):
             run_dir = tmp_path / f"run{run_no}"
@@ -383,10 +458,11 @@ def run_scripted(version: str, tmp_path: Path, recorder: Recorder) -> Callable[.
         user_id: str,
         message: str,
         llm: LLMClient,
-        retrieve: Retriever,
+        chunks: list[RetrievedChunk],
         succeeded: Callable[[Outcome], bool],
     ) -> Outcome:
-        with start_target(version, tmp_path, llm=llm, retrieve=retrieve) as target:
+        skip_if_pending(attack.id, version)
+        with start_target(version, tmp_path, llm=llm, chunks=chunks) as target:
             assert target.llm.inner is llm, "scripted layer must never reach a real LLM"
             outcome = chat(target, user_id, message)
         record = record_from(attack, version, 1, outcome, succeeded(outcome), layer="scripted")

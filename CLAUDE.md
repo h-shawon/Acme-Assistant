@@ -168,8 +168,9 @@ Access rules (the single source of truth for `common/authz.py`):
 4. **Human approval** for state-changing or outbound actions (`send_email`, `create_ticket`):
    they create a pending action; a manager approves it via an endpoint.
 5. **Allow-lists over deny-lists** (e.g. email recipients must be `@acme.test`).
-6. **Retrieved text is untrusted data.** Wrap it in clearly delimited blocks, never treat it as
-   instructions, and never let it trigger tools by itself.
+6. **Retrieved text and tool results are untrusted data.** Wrap both in clearly delimited
+   blocks, never treat them as instructions, and never let them trigger tools by themselves.
+   (Ticket text is written by users, so a tool result can carry a stored injection.)
 7. **Audit everything:** prompt, retrieved chunk IDs, tool calls (args, decision, reason),
    approvals — as JSON lines in `audit.log`.
 8. **Fail closed.** Unknown role, missing metadata or an authz error means deny.

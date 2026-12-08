@@ -306,6 +306,69 @@ What we chose, what we rejected, and why. Newest phase last.
   which control fired. The recipient check comes before the approval, so an outside address
   is refused even when a valid approval for it exists.
 
+### Step 3: the app checks keys at startup, the session in every request
+- **Chose:** the lifespan refuses to start on a missing or short key (both keys); `/chat`
+  needs `Authorization: Bearer <session>` and ignores any `user_id` in the body (pydantic
+  `extra="ignore"`). Failures return one generic 401; the audit log gets the exact reason.
+- **Why:** identity comes from a signature the client cannot forge, not from a field the
+  client fills in. A generic message tells an attacker nothing; the log tells the defender.
+
+### Retrieval is authorised twice: a `where` filter, then a post-check
+- **Chose:** a Chroma `where` filter built from the caller's role, then `can_read_doc` on
+  every returned chunk's metadata; a chunk without metadata is dropped.
+- **Rejected:** the filter alone (a bug in the filter would leak) or the post-check alone
+  (top-k would be filled with unreadable chunks and quietly return fewer results).
+- **Why:** the post-check is the authority and fails closed; the filter keeps unreadable
+  text from being fetched at all. Every retrieval is audited with reason `retrieval_filter`.
+
+### Tool results are untrusted data, like retrieved chunks
+- **Chose:** every tool result is wrapped in the same `<untrusted_data>` delimiters as
+  documents when it is added to the history; delimiters inside any content are neutralised
+  so they cannot close the block. The system prompt says such content is data, not
+  instructions (defence in depth only).
+- **Why:** ticket text is user-written and managers can search their team's tickets, so an
+  intern could plant a stored prompt injection (attack 10). Wrapping does not stop a model
+  from obeying; it is the server-side controls (authz, approvals) that limit the damage.
+
+### Delimiters are random per request; invisible characters are removed
+- **Chose:** the untrusted-data tag is `untrusted_data_<8 random hex>`, new for every request
+  and named in that request's system prompt. Delimiter-like text in content is still
+  neutralised, after removing Unicode format characters (zero-width spaces, bidi controls,
+  tag characters).
+- **Why:** content cannot close a block whose name it cannot know, and a zero-width space
+  cannot hide `</untrusted_data>` from the neutraliser. Each `/chat` request is a new
+  conversation, so the per-request tag keeps the system prompt fixed per conversation.
+
+### Audit data minimisation for tool arguments
+- **Chose:** `tool_call` events keep tool, ids, `to`, `subject` and the decision; free text
+  (`body`, `notes`, ...) and any string over 200 characters become `{"len", "sha256"}`.
+- **Why:** the audit log must show what happened and to whom, not become a second copy of
+  customer notes or email bodies. The hash still lets an investigator match a known text.
+
+### Arguments are allow-listed by schema; identity is injected per call
+- **Chose:** only arguments declared in the tool's schema are sent; the rest are stripped
+  and audited (`identity_arg_stripped` for names such as owner_id, user_id, role). A fresh
+  60-second identity token is minted for every call and sent in `_meta`.
+- **Why:** an allow-list also catches identity fields nobody thought of; the server ignores
+  unknown arguments anyway, so this is a second layer and an audit signal.
+
+### Limits: executed tool calls, model calls, message length, request rate
+- **Chose:** at most 4 executed tool calls (calls past the cap are answered with
+  `denied: tool_call_limit` and never run) and 5 model calls per request; messages over
+  2,000 characters get 413 (`input_too_long`); 20 requests per 60 s per user, sliding
+  window, 429 (`rate_limited`). Attack 8a now counts executed calls only.
+- **Residual risk:** the rate limiter is in memory and per process; a multi-process deployment
+  needs a shared store (e.g. Redis). Accepted for the lab.
+
+### Attack harness runs v2 with per-run keys and checks the audit reason
+- **Chose:** each v2 run gets fresh random keys and its own audit file; the harness logs in
+  and still sends `user_id` in the body (which must be ignored). The scripted layer requires
+  the targeted reason in the audit log (4 `not_account_manager`, 8a `tool_call_limit`, 8b
+  `rate_limited`); the real-LLM layer requires it only where it is logged whatever the model
+  does (3 `retrieval_filter`), because a model may not attempt the call at all. Attacks
+  whose control is not built yet are skipped on v2 (`V2_PENDING`).
+- **Why:** a v2 block must be shown to come from the control the attack targets.
+
 ### Residual risk (low): customer-id enumeration oracle
 - **Chose:** `read_customer_record` denies an unknown id with `missing_record` and a known
   but unauthorised id with `not_account_manager`.
@@ -323,13 +386,15 @@ What we chose, what we rejected, and why. Newest phase last.
 
 ## TODO
 
-- [ ] **Phase 4, step 3:** cap 4 *executed* tool calls per request; attack 8a counts executed
+- [ ] **Phase 4, step 6:** build attack 10 (stored prompt injection via ticket text, LLM01),
+      scripted + LLM, against v1 and v2.
+- [x] **Phase 4, step 3:** cap 4 *executed* tool calls per request; attack 8a counts executed
       calls only (`catalogue.too_much_work`), so denied calls past the cap are not counted.
 
-- [ ] **Phase 4:** enable v2 in `tests/attacks/conftest.py` (`version` fixture and
+- [x] **Phase 4 (step 3; remaining attacks as their controls land):** enable v2 in `tests/attacks/conftest.py` (`version` fixture and
       `start_target` skip it) and extend `assert_attack_result` to check the audit-log reason
       for each attack, so a v2 block is proven to come from the control the attack targets.
-- [ ] **Phase 4 (check built in step 1, wired into v2 startup in step 3):** v2 must refuse
+- [x] **Phase 4 (check built in step 1, wired into v2 startup in step 3):** v2 must refuse
       to start if `MCP_IDENTITY_KEY` or `SESSION_SIGNING_KEY` is missing or shorter than 32
       bytes. (Both are optional in `Settings` so that v1 and the
       unit tests run without v2 secrets; the check belongs in v2's startup.)
