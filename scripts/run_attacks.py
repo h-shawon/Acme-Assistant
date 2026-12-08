@@ -11,7 +11,7 @@ Runs `pytest tests/attacks` (both layers: real-LLM and scripted) with ATTACK_RUN
 ATTACK_RESULTS_PATH set, then turns the per-run JSON lines into a Markdown table. Exits with
 pytest's exit code. Never prints the API key: only provider, model and the thinking setting.
 
-The run records (reply previews, tool calls, stop reasons) are kept in
+The run records (full replies and rendered HTML, tool calls, stop reasons) are kept in
 .attack-runs/<timestamp>.jsonl (git-ignored) for later review. Before keeping them, the file
 is checked for any configured secret value or HTTP auth header; if one is found, the file is
 deleted and the script fails, naming only the setting, never the value.

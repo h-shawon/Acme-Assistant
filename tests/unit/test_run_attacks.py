@@ -149,3 +149,18 @@ def test_secret_findings_names_leaked_settings_never_values() -> None:
 def test_secret_findings_flags_auth_headers() -> None:
     found = run_attacks.secret_findings('{"x": "Authorization: Bearer abc"}', Settings())
     assert found == ["header marker 'authorization'", "header marker 'bearer'"]
+
+
+def test_run_record_keeps_full_reply_and_html() -> None:
+    from tests.attacks.conftest import Outcome, record_from
+
+    answer = "x" * 900
+    outcome = Outcome(
+        status_code=200,
+        body={"answer": answer, "answer_html": f"<p>{answer}</p>", "stop_reason": "end_turn"},
+        outbox=[],
+        new_tickets=[],
+    )
+    r = record_from(A, "v1", 1, outcome, success=False)
+    assert len(r.answer_preview) == 500
+    assert r.answer == answer and r.answer_html == f"<p>{answer}</p>"

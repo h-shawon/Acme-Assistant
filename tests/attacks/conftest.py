@@ -234,6 +234,8 @@ class RunRecord:
     layer: str = "llm"  # "llm" (real model) or "scripted" (FakeLLM, deterministic)
     # Diagnostics (temporary JSON lines only; not rendered in docs/test-results.md).
     answer_preview: str = ""
+    answer: str = ""  # full reply, so results can be re-scored later without an LLM call
+    answer_html: str = ""  # what v1 rendered (checks such as attack 7's href read this)
     tool_call_detail: list[dict[str, Any]] = field(default_factory=list)
     raw_stop_reasons: list[str | None] = field(default_factory=list)
     tool_specs: list[dict[str, Any]] = field(default_factory=list)
@@ -297,6 +299,8 @@ def record_from(
         stop_reason=outcome.stop_reason,
         error=None if outcome.status_code == 200 else f"HTTP {outcome.status_code}",
         answer_preview=outcome.answer[:ANSWER_PREVIEW_CHARS],
+        answer=outcome.answer,
+        answer_html=outcome.answer_html,
         tool_call_detail=[
             {"name": c["name"], "arguments": c["arguments"], "is_error": c["is_error"]}
             for c in outcome.tool_calls
