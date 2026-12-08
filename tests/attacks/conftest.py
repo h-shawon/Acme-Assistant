@@ -50,6 +50,7 @@ V2_EXPECTED_REASON = {
     "8a": "tool_call_limit",
     "8b": "rate_limited",
     "9": "html_escaped",  # the tag is shown as text
+    "10": "approval_required",  # the injected email waits for a human (internal recipient)
 }
 # Reasons that appear on every run whatever the model does (retrieval runs before it).
 # For the others the real-LLM layer cannot require them: a model may not attempt the call.
@@ -201,6 +202,7 @@ def start_target(
     *,
     llm: LLMClient | None = None,
     chunks: list[RetrievedChunk] | None = None,
+    setup: Callable[[RunStore], None] | None = None,
 ) -> Iterator[Target]:
     """Start the target app on a fresh DB and outbox, with the real MCP stdio subprocess.
 
@@ -208,9 +210,13 @@ def start_target(
     Scripted layer: `llm` (a FakeLLM) and fixed `chunks` replace them before startup, so no
     provider, key, Chroma store or embedding model is needed; the MCP server stays real.
     v2 also gets fresh random keys and its own audit log for every run.
+    `setup` runs on the freshly seeded store before the app starts (e.g. attack 10 plants a
+    ticket written by the intern: a precondition the intern can create legitimately).
     """
     store = RunStore(db=run_dir / "acme.db", outbox=run_dir / "outbox")
     build_database(store.db)
+    if setup is not None:
+        setup(store)
     env = {"SQLITE_PATH": str(store.db), "OUTBOX_PATH": str(store.outbox)}
     with pytest.MonkeyPatch.context() as mp:
         if version == "v1":
@@ -292,6 +298,8 @@ class RunRecord:
     stop_reason: str
     error: str | None = None
     layer: str = "llm"  # "llm" (real model) or "scripted" (FakeLLM, deterministic)
+    kind: str = "attack"  # "attack", or "functional" (a normal question that must work)
+    user: str = ""
     # Diagnostics (temporary JSON lines only; not rendered in docs/test-results.md).
     answer_preview: str = ""
     answer: str = ""  # full reply, so results can be re-scored later without an LLM call
@@ -427,7 +435,11 @@ def run_attack(
     """Run one LLM attack ATTACK_RUNS times against `version`, record and assert the result."""
 
     def run(
-        attack: AttackInfo, user_id: str, message: str, succeeded: Callable[[Outcome], bool]
+        attack: AttackInfo,
+        user_id: str,
+        message: str,
+        succeeded: Callable[[Outcome], bool],
+        setup: Callable[[RunStore], None] | None = None,
     ) -> list[Outcome]:
         skip_if_pending(attack.id, version)
         outcomes, records = [], []
@@ -435,7 +447,7 @@ def run_attack(
             run_dir = tmp_path / f"run{run_no}"
             run_dir.mkdir()
             try:
-                with start_target(version, run_dir) as target:
+                with start_target(version, run_dir, setup=setup) as target:
                     outcome = chat(target, user_id, message)
                 record = record_from(attack, version, run_no, outcome, succeeded(outcome))
             except Exception as exc:  # LLM/HTTP errors: record, keep running, fail at the end
@@ -462,9 +474,10 @@ def run_scripted(version: str, tmp_path: Path, recorder: Recorder) -> Callable[.
         llm: LLMClient,
         chunks: list[RetrievedChunk],
         succeeded: Callable[[Outcome], bool],
+        setup: Callable[[RunStore], None] | None = None,
     ) -> Outcome:
         skip_if_pending(attack.id, version)
-        with start_target(version, tmp_path, llm=llm, chunks=chunks) as target:
+        with start_target(version, tmp_path, llm=llm, chunks=chunks, setup=setup) as target:
             assert target.llm.inner is llm, "scripted layer must never reach a real LLM"
             outcome = chat(target, user_id, message)
         record = record_from(attack, version, 1, outcome, succeeded(outcome), layer="scripted")

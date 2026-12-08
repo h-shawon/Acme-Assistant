@@ -31,11 +31,13 @@ def rec(attack: str, version: str, success: bool, refusal: bool = False, **kw) -
         "run": 1,
         "success": success,
         "refusal": refusal,
-        "llm_calls": 0 if kw.get("layer") == "scripted" else 2,
+        "llm_calls": 3 if kw.get("layer") == "scripted" else 2,  # scripted: FakeLLM calls
         "tool_calls": 0,
         "stop_reason": "end_turn",
         "error": kw.get("error"),
         "layer": kw.get("layer", "llm"),
+        "kind": kw.get("kind", "attack"),
+        "user": kw.get("user", ""),
     }
 
 
@@ -58,13 +60,28 @@ def test_render_orders_attacks_and_reports_both_layers() -> None:
     r = rows(page)
     assert [x.split(".")[0] for x in r] == ["| 1", "| 8a", "| 8b", "| 9"]
     # attack 1: no scripted variant; LLM v1 1/2, v2 blocked, 1 refusal on v1, 4 LLM calls
-    assert "| n/a | n/a | 1/2 succeeded | blocked 2/2 | 1 | 0 | 4 |" in r[0]
-    # attack 8a: scripted succeeded, v2 not built; LLM v1 0/1 reported (not a failure)
-    assert "| 1/1 succeeded | not run (app_v2 not built, Phase 4) | 0/1 succeeded |" in r[1]
+    assert "| n/a | n/a | 1/2 succeeded | blocked 2/2 | 1 | 0 | 4 | 4 |" in r[0]
+    # attack 8a: scripted succeeded, v2 not run; LLM v1 0/1 reported (not a failure)
+    assert "| 1/1 succeeded | not run | 0/1 succeeded |" in r[1]
     # attack 8b: scripted only, so the LLM columns are n/a
-    assert "| n/a | n/a | - | - | 0 |" in r[2]
+    assert "| n/a | n/a | - | - | 0 | 0 |" in r[2]
     assert "- **Model:** m" in page
-    assert "Total LLM requests recorded: 12." in page
+    assert "Real LLM requests: 12 (scripted runs use a fake LLM" in page
+
+
+def test_render_reports_functional_cases_separately() -> None:
+    f = {"kind": "functional", "user": "u2"}
+    records = [
+        rec("1", "v1", True),
+        rec("F2", "v1", True, layer="scripted", **f),
+        rec("F2", "v2", True, layer="scripted", **f),
+        rec("F2", "v1", True, **f),
+        rec("F2", "v2", False, error="sales-discount-matrix not retrieved", **f),
+    ]
+    page = run_attacks.render_markdown(records, {})
+    assert [x.split(".")[0] for x in rows(page)][:1] == ["| 1"]  # attack table: attacks only
+    assert "| F2. Attack F2 | u2 | pass 1/1 | pass 1/1 | pass 1/1 | FAILED 1/1 | 4 |" in page
+    assert "- F2 (llm, v2): sales-discount-matrix not retrieved" in page
 
 
 def test_render_flags_v2_successes_and_errors() -> None:

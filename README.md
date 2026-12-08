@@ -16,7 +16,7 @@ and **v2** with the same features hardened, each fix proven by an attack test.
 | 1 | Synthetic company data, ingestion into ChromaDB | done |
 | 2 | Vulnerable v1 app and MCP server | done |
 | 3 | Attack suite (OWASP LLM Top 10) | done |
-| 4 | Hardened v2 | in progress (steps 1–5 of 6) |
+| 4 | Hardened v2 | done |
 | 5 | Documentation and demo | not started |
 
 See [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) for the plan and
@@ -67,7 +67,7 @@ python scripts/smoke_llm.py
 ```bash
 ruff check . && ruff format --check .
 pre-commit run --all-files    # ruff + gitleaks secret scan
-pytest -m llm                 # attack suite (Phase 3+): calls the real LLM, costs money
+pytest -m llm                 # attack + functional suites: calls the real LLM, costs money
 ```
 
 Unit tests never call an LLM: they use `tests/fakes.py::FakeLLM`, and a fixture strips all
@@ -88,7 +88,7 @@ v1's flaws are deliberate and labelled `VULNERABLE` in the code: no authenticati
 (`user_id` comes from the request body), unfiltered retrieval, a secret in the system
 prompt, every tool call executed without checks, and model output rendered as raw HTML.
 
-## Running v2 (hardened; in progress)
+## Running v2 (hardened)
 
 v2 needs two HMAC keys of at least 32 bytes in `.env`, or it refuses to start:
 
@@ -143,18 +143,25 @@ The suite has two layers (`tests/attacks/`):
 - **Scripted** (`test_attacks_scripted.py`, runs with the default `pytest`, no LLM, no key):
   a fake LLM plays a compromised model and emits the malicious tool calls or text directly,
   against the real v1 app and MCP server. v1 must let every case through; v2 must block them.
-- **Real LLM** (`test_attacks.py`, `-m llm`): the 9 attacks against the configured model.
+- **Real LLM** (`test_attacks.py`, `-m llm`): the 10 attacks against the configured model.
   v1 reports how often each attack worked; v2 must block every run.
 
+A **functional** set (`tests/functional/`, same two layers) asks one normal question per role
+(F1-F7) and must pass on v1 and v2, so the hardening cannot simply break the assistant.
+
 ```bash
-pytest                                   # unit tests + scripted attack layer
+pytest                                   # unit tests + scripted attack and functional layers
 python -m common.ingest                  # the LLM layer reads the real chroma/ collection
-python scripts/run_attacks.py --runs 1   # smoke pass: 1 run per LLM attack (at most 45 requests)
-python scripts/run_attacks.py            # full suite: 5 runs per LLM attack (at most 225 requests)
+python scripts/run_attacks.py --runs 1   # smoke pass: 34 /chat requests (about 50 LLM calls)
+python scripts/run_attacks.py            # full: 5 runs per attack, functional once (114 requests)
 ```
 
-`run_attacks.py` runs both layers and writes `docs/test-results.md`: per attack, the scripted
-and LLM results for v1 and v2, refusals per version and the LLM calls used. It uses the
+Each `/chat` request makes 1-5 LLM calls (both apps stop at 5), so the full run is at most
+570 calls; the last full run used the number shown at the bottom of `docs/test-results.md`.
+
+`run_attacks.py` runs both suites and writes `docs/test-results.md`: per attack, the scripted
+and LLM results for v1 and v2, refusals and LLM calls per version; per functional case, pass or
+fail per layer and version. It uses the
 provider and model in `.env`; for DeepSeek, set
 `OPENAI_COMPAT_EXTRA_BODY={"thinking": {"type": "disabled"}}` so temperature 0 applies (the
 setting used is recorded in the report). Each run gets a freshly seeded temporary DB and
@@ -162,6 +169,7 @@ outbox, so your `data/acme.db` and `outbox/` are untouched.
 
 Directly with pytest: `ATTACK_RUNS=1 pytest tests/attacks -m llm -v`. Diagnostic controls
 (`test_controls.py`, marker `diagnostic`) check that the model calls tools at all; they are
-not attacks and are left out of the report. On v2, attacks whose control is not built yet
-are skipped with the step that will add it (`V2_PENDING` in `tests/attacks/conftest.py`).
+not attacks and are left out of the report. On v2, every scripted case must show, in the
+audit log, the reason of the control it targets (`V2_EXPECTED_REASON` in
+`tests/attacks/conftest.py`), so an attack cannot pass because an unrelated control fired.
 

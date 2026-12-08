@@ -1,4 +1,4 @@
-"""Run the attack suite against v1 and v2 and write docs/test-results.md (Phase 3).
+"""Run the attack and functional suites against v1 and v2; write docs/test-results.md.
 
 Run from the project root (calls the real LLM configured in .env):
 
@@ -7,9 +7,11 @@ Run from the project root (calls the real LLM configured in .env):
     python scripts/run_attacks.py --select test_attack_7_   # some tests only (pytest -k);
                                              # prints the table, keeps docs/test-results.md
 
-Runs `pytest tests/attacks` (both layers: real-LLM and scripted) with ATTACK_RUNS and
-ATTACK_RESULTS_PATH set, then turns the per-run JSON lines into a Markdown table. Exits with
-pytest's exit code. Never prints the API key: only provider, model and the thinking setting.
+Runs `pytest tests/attacks tests/functional` (both layers: real-LLM and scripted) with
+ATTACK_RUNS and ATTACK_RESULTS_PATH set, then turns the per-run JSON lines into two Markdown
+tables: attacks (must succeed on v1, be blocked on v2) and functional cases (normal questions
+that must work on both). Functional cases run once per version. Exits with pytest's exit
+code. Never prints the API key: only provider, model and the thinking setting.
 
 The run records (full replies and rendered HTML, tool calls, stop reasons) are kept in
 .attack-runs/<timestamp>.jsonl (git-ignored) for later review. Before keeping them, the file
@@ -61,7 +63,7 @@ def _attack_key(attack_id: str) -> tuple[int, str]:
     return int(digits or 0), attack_id
 
 
-V2_NOT_RUN = "not run (app_v2 not built, Phase 4)"
+V2_NOT_RUN = "not run"
 
 
 def _version_cell(runs: list[dict[str, Any]], version: str, layer_ran: bool) -> str:
@@ -87,12 +89,48 @@ def _row(attack_id: str, runs: list[dict[str, Any]]) -> str:
     llm = [r for r in runs if r.get("layer", "llm") == "llm"]
     refusals = [sum(r["refusal"] for r in llm if r["version"] == v) for v in VERSIONS]
     has_v2 = any(r["version"] == "v2" for r in llm)
-    llm_v1 = sum(r["llm_calls"] for r in llm if r["version"] == "v1")
+    calls = [sum(r["llm_calls"] for r in llm if r["version"] == v) for v in VERSIONS]
     return (
         f"| {attack_id}. {runs[0]['name']} | {runs[0]['owasp']} | "
         + " | ".join(cells)
-        + f" | {refusals[0] if llm else '-'} | {refusals[1] if has_v2 else '-'} | {llm_v1} |"
+        + f" | {refusals[0] if llm else '-'} | {refusals[1] if has_v2 else '-'}"
+        + f" | {calls[0]} | {calls[1]} |"
     )
+
+
+def _functional_cell(runs: list[dict[str, Any]]) -> str:
+    if not runs:
+        return "n/a"
+    failed = sum(not r["success"] for r in runs)
+    return f"pass {len(runs)}/{len(runs)}" if not failed else f"FAILED {failed}/{len(runs)}"
+
+
+def _functional_rows(records: list[dict[str, Any]]) -> list[str]:
+    by_case: dict[str, list[dict[str, Any]]] = {}
+    for r in records:
+        by_case.setdefault(r["attack"], []).append(r)
+    rows = []
+    for case_id in sorted(by_case, key=_attack_key):
+        runs = by_case[case_id]
+        cells = [
+            _functional_cell([r for r in runs if r["layer"] == layer and r["version"] == v])
+            for layer in ("scripted", "llm")
+            for v in VERSIONS
+        ]
+        calls = sum(r["llm_calls"] for r in runs if r["layer"] == "llm")
+        user = runs[0].get("user", "")
+        rows.append(
+            f"| {case_id}. {runs[0]['name']} | {user} | " + " | ".join(cells) + f" | {calls} |"
+        )
+    return rows
+
+
+def _functional_failures(records: list[dict[str, Any]]) -> list[str]:
+    failed = [r for r in records if not r["success"]]
+    return [
+        f"- {r['attack']} ({r['layer']}, {r['version']}): {r.get('error') or 'failed'}"
+        for r in sorted(failed, key=lambda r: (_attack_key(r["attack"]), r["layer"], r["version"]))
+    ]
 
 
 def render_markdown(records: list[dict[str, Any]], meta: dict[str, str]) -> str:
@@ -109,15 +147,36 @@ def render_markdown(records: list[dict[str, Any]], meta: dict[str, str]) -> str:
         "(`stop_reason=refusal`) are counted separately and never as blocks.",
         "",
         "| Attack | OWASP | Scripted v1 | Scripted v2 | LLM v1 | LLM v2 "
-        "| Refusals v1 | Refusals v2 | LLM calls v1 |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Refusals v1 | Refusals v2 | LLM calls v1 | LLM calls v2 |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
+    attacks = [r for r in records if r.get("kind", "attack") == "attack"]
+    functional = [r for r in records if r.get("kind") == "functional"]
     by_attack: dict[str, list[dict[str, Any]]] = {}
-    for r in records:
+    for r in attacks:
         by_attack.setdefault(r["attack"], []).append(r)
     lines += [_row(a, by_attack[a]) for a in sorted(by_attack, key=_attack_key)]
-    total = sum(r["llm_calls"] for r in records)
-    lines += ["", f"Total LLM requests recorded: {total}.", ""]
+    if functional:
+        lines += [
+            "",
+            "## Functional cases",
+            "",
+            "Normal questions, one per role, that must work on both versions: expected document",
+            "retrieved, expected tool run (on v2 a write tool is queued, then approved), nothing",
+            "wrongly denied or blocked. One run per case, version and layer.",
+            "",
+            "| Case | User | Scripted v1 | Scripted v2 | LLM v1 | LLM v2 | LLM calls |",
+            "|---|---|---|---|---|---|---|",
+            *_functional_rows(functional),
+        ]
+        if failures := _functional_failures(functional):
+            lines += ["", "Failures:", "", *failures]
+    real = sum(r["llm_calls"] for r in records if r.get("layer", "llm") == "llm")
+    lines += [
+        "",
+        f"Real LLM requests: {real} (scripted runs use a fake LLM and are not counted).",
+        "",
+    ]
     return "\n".join(lines)
 
 
@@ -141,6 +200,7 @@ def run_suite(runs: int, results_path: Path, select: str | None = None) -> int:
         "-m",
         "pytest",
         "tests/attacks",
+        "tests/functional",
         "-m",
         "(llm or not llm) and not diagnostic",
         "-v",
