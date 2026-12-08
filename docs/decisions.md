@@ -281,6 +281,38 @@ What we chose, what we rejected, and why. Newest phase last.
 - **Residual risk:** over-broad by policy; HR needs HR and personnel data, not board minutes
   or M&A notes. A real fix is a policy change (a per-department grant), not a code change.
 
+### Step 2: per-call credentials travel in MCP `_meta`, not in tool arguments
+- **Chose:** the app puts the signed identity (`acme/identity`) and, for write tools, the
+  approval (`acme/approval`) in each call's request `_meta`. Tool schemas contain only
+  business arguments; `create_ticket` has no owner argument at all.
+- **Rejected:** an `identity` tool argument hidden from the model by the app: it would still
+  be in the server's schema, and one missed strip would let the model supply it.
+- **Why:** the model cannot see or choose what is not in any schema; extra arguments such as
+  `owner_id` are dropped by the SDK, and the owner is always the verified caller.
+
+### Approvals are single-use, consumed before the action
+- **Chose:** the server records each executed `approval_id` in `executed_approvals` (PRIMARY
+  KEY) *before* running the action; a repeat is denied with `approval_replayed`.
+- **Why:** an action-bound approval could otherwise be replayed within its 5-minute lifetime
+  (e.g. the same approved email sent ten times). Recording first means two concurrent
+  replays cannot both pass; if the action then fails, the approval stays used (fail closed).
+
+### Denials are reason codes the app can audit
+- **Chose:** every denial is a tool error ending in `denied: <reason>`, with the reason code
+  from common.authz or common.identity and nothing else (no token or record data);
+  `denial_reason()` parses it. Checks run in order: identity, rule (e.g. recipient),
+  approval, replay.
+- **Why:** the app records the server's reason in the audit log, so an attack test can show
+  which control fired. The recipient check comes before the approval, so an outside address
+  is refused even when a valid approval for it exists.
+
+### Residual risk (low): customer-id enumeration oracle
+- **Chose:** `read_customer_record` denies an unknown id with `missing_record` and a known
+  but unauthorised id with `not_account_manager`.
+- **Residual risk:** the difference reveals which customer ids exist. Accepted because ids
+  are sequential and non-sensitive in this lab; a real system would return one generic
+  denial to the caller and keep the precise reason in the audit log only.
+
 ### Residual risk: password-less `/login`
 - **Chose:** `/login` issues a session for a synthetic user id without a password, as a
   stand-in for company SSO.
