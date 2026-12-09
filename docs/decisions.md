@@ -550,3 +550,10 @@ What we chose, what we rejected, and why. Newest phase last.
   stays in v1's own chat script) into v2. Each theme also sets `color-scheme`.
 - **Why:** the native list ignores the page theme. **Rejected:** styling `<select>` (the
   open list cannot be styled consistently across browsers).
+
+### One findings document instead of raw notes plus a report
+- **Chose:** a single `docs/findings.md`, written by the project owner, holding the findings
+  from attacking v1 by hand (renamed from `docs/findings-raw.md` with `git mv`, so its
+  history follows it).
+- **Why:** two files would repeat the same findings and drift apart. **Rejected:** keeping
+  `findings-raw.md` next to a separate `findings.md` report.

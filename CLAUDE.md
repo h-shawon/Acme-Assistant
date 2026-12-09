@@ -87,8 +87,8 @@ scripts/
 docs/
   BUILD_PLAN.md
   architecture.md
-  findings-raw.md    # written by the project owner: manual notes from attacking v1 by hand
-  findings.md        # written by the project owner: pentest-style report on v1
+  findings.md        # written by the project owner: findings from attacking v1 by hand,
+                     # as one pentest-style report
   risk-assessment.md
   running.md         # setup and usage details (the README has the short version)
   test-results.md    # before/after table

@@ -172,6 +172,8 @@ test.
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): v1 and v2 diagrams, trust boundaries, controls
+- [docs/findings.md](docs/findings.md): findings from attacking v1 by hand (written by the
+  project owner)
 - [docs/risk-assessment.md](docs/risk-assessment.md): every risk, rated, with residual risk
 - [docs/test-results.md](docs/test-results.md): the latest full run
 - [docs/decisions.md](docs/decisions.md): what was chosen, what was rejected, and why
