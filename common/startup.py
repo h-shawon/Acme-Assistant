@@ -1,8 +1,9 @@
 """Startup check shared by app_v1 and app_v2: refuse to start without the data they need.
 
 Without it, a fresh clone that skips `python data/seed.py` or `python -m common.ingest`
-crashes on startup with a raw chromadb or sqlite traceback. Here the app stops with one
-line per missing item that says which command to run. Not a security control.
+(or, for v2, the signing keys) crashes on startup with a raw traceback. Here the app stops
+with one line per problem that says what to do. It only reports: v2's fail-closed key check
+in its lifespan stays in place behind it.
 
 The check runs as a pure ASGI middleware on the `lifespan.startup` event. It answers with
 `lifespan.startup.failed` and its own message instead of raising, because uvicorn prints
@@ -11,12 +12,13 @@ the full traceback of any exception raised in the lifespan, SystemExit included.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from chromadb.errors import NotFoundError
 
-from common.config import get_settings
+from common.config import Settings, get_settings
 from common.ingest import COLLECTION_NAME, open_client
 
 INDEX_MISSING = "No document index found at {path}/. Run: python -m common.ingest"
@@ -45,10 +47,17 @@ def missing_data(sqlite_path: Path, chroma_path: Path) -> list[str]:
 
 
 class RequireData:
-    """ASGI middleware: fail lifespan startup cleanly when the DB or the index is missing."""
+    """ASGI middleware: fail lifespan startup cleanly when the DB or the index is missing.
 
-    def __init__(self, app: Any) -> None:
+    `extra_checks` adds app-specific problems (v2: its signing keys), so one message lists
+    everything to fix at once instead of stopping at the first.
+    """
+
+    def __init__(
+        self, app: Any, extra_checks: Callable[[Settings], list[str]] | None = None
+    ) -> None:
         self.app = app
+        self.extra_checks = extra_checks
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if scope["type"] != "lifespan":
@@ -58,6 +67,8 @@ class RequireData:
         if message["type"] == "lifespan.startup":
             settings = get_settings()
             problems = missing_data(settings.sqlite_path, settings.chroma_path)
+            if self.extra_checks is not None:
+                problems += self.extra_checks(settings)
             if problems:
                 await send({"type": "lifespan.startup.failed", "message": "\n".join(problems)})
                 return

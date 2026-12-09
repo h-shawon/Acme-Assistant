@@ -62,17 +62,29 @@ class Claims(BaseModel):
     action: str | None = None  # sha256 of tool + canonical args (approval only)
 
 
-def require_key(name: str, key: SecretStr | None) -> bytes:
-    """Return the key bytes, or raise if missing or shorter than 32 bytes (fail closed).
+KEY_HOWTO = (
+    'Generate one with: python -c "import secrets; print(secrets.token_hex(32))" and add it to .env'
+)
 
-    The error names the setting and the problem, never the value.
+
+def key_problem(name: str, key: SecretStr | None) -> str | None:
+    """One line saying what is wrong with a signing key and how to fix it, or None if valid.
+
+    Names the setting and the problem, never the value.
     """
     if key is None or not key.get_secret_value():
-        raise KeyConfigError(f"{name} is not set; v2 refuses to start (see .env.example)")
-    raw = key.get_secret_value().encode("utf-8")
-    if len(raw) < MIN_KEY_BYTES:
-        raise KeyConfigError(f"{name} is shorter than {MIN_KEY_BYTES} bytes; v2 refuses to start")
-    return raw
+        return f"{name} is not set. {KEY_HOWTO}"
+    if len(key.get_secret_value().encode("utf-8")) < MIN_KEY_BYTES:
+        return f"{name} is shorter than {MIN_KEY_BYTES} bytes. {KEY_HOWTO}"
+    return None
+
+
+def require_key(name: str, key: SecretStr | None) -> bytes:
+    """Return the key bytes, or raise if missing or shorter than 32 bytes (fail closed)."""
+    problem = key_problem(name, key)
+    if problem is not None or key is None:  # key is None implies a problem; keeps mypy happy
+        raise KeyConfigError(problem or f"{name} is not set. {KEY_HOWTO}")
+    return key.get_secret_value().encode("utf-8")
 
 
 def canonical_json(value: Any) -> str:

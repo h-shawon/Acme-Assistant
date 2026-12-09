@@ -60,6 +60,7 @@ from common.identity import (
     issue_approval,
     issue_identity,
     issue_session,
+    key_problem,
     require_key,
     token_summary,
     verify,
@@ -105,6 +106,15 @@ class Keys:
 
     session: bytes
     mcp_identity: bytes
+
+    @staticmethod
+    def problems(settings: Settings) -> list[str]:
+        """Every missing or too-short key, one line each (for the startup message)."""
+        found = [
+            key_problem("SESSION_SIGNING_KEY", settings.session_signing_key),
+            key_problem("MCP_IDENTITY_KEY", settings.mcp_identity_key),
+        ]
+        return [p for p in found if p]
 
     @classmethod
     def from_settings(cls, settings: Settings) -> Keys:
@@ -248,7 +258,9 @@ def create_app(deps: AgentDeps | None = None, mcp_env: dict[str, str] | None = N
     app = FastAPI(title="Acme assistant v2", lifespan=lifespan)
     _add_routes(app)
     if deps is None:
-        app.add_middleware(RequireData)  # clear exit if seed or ingest was skipped
+        # Clear exit if seed, ingest or the keys are missing; Keys.from_settings still fails
+        # closed in the lifespan if this is ever bypassed.
+        app.add_middleware(RequireData, extra_checks=Keys.problems)
     return app
 
 
