@@ -35,6 +35,12 @@ dev = [
 # Only these are importable packages; data/, scripts/ and tests/ are not installed.
 packages = ["common", "app_v1", "mcp_server_v1", "app_v2", "mcp_server_v2"]
 
+[tool.setuptools.package-data]
+# Chat page templates and the shared stylesheet, read at import time.
+common = ["ui.css"]
+app_v1 = ["page.html"]
+app_v2 = ["page.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # LLM-backed tests (attack suite) run only when explicitly requested with `-m llm`.

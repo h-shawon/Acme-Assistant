@@ -85,9 +85,28 @@ python -c "import secrets; print(secrets.token_hex(32))"  # run twice; set in .e
 uvicorn app_v2.main:app --host 127.0.0.1 --port 8002     # http://127.0.0.1:8002
 ```
 
-Pick a user (intern, employee, manager, HR admin, exec), sign in and ask. Try the attacks
-from [docs/test-results.md](docs/test-results.md) on both. Approvals, the audit log, the
-attack suite and every setting: [docs/running.md](docs/running.md).
+Choose a user with **Act as** (intern, employee, manager, HR admin, exec) and ask. v2 signs
+in as Ivy Intern on load and again whenever you switch; managers and execs also get an
+**Approvals** tab. The side panel shows what the last answer retrieved and which tool calls
+ran or were refused. Try the attacks from [docs/test-results.md](docs/test-results.md) on
+both. The audit log, the attack suite and every setting: [docs/running.md](docs/running.md).
+
+## Screenshots
+
+*Scripted demo data, fake LLM.*
+
+v2 answering Sam: one tool call allowed, an email to an outside address refused, and an
+email to Maya queued for approval:
+
+![v2, dark theme: an answer with the Activity panel](docs/images/v2-dark-answer.png)
+
+Maya (manager) sees the queued email with its full arguments in the Approvals tab:
+
+![v2, dark theme: the Approvals tab](docs/images/v2-dark-approvals.png)
+
+The same answer in the light theme:
+
+![v2, light theme: an answer with the Activity panel](docs/images/v2-light-answer.png)
 
 ## Results
 

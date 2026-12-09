@@ -15,7 +15,6 @@ Deliberate flaws (fixes belong in app_v2):
 
 from __future__ import annotations
 
-import html
 import logging
 import sqlite3
 import sys
@@ -45,6 +44,7 @@ from common.config import get_settings
 from common.ingest import COLLECTION_NAME, open_client
 from common.llm import LLMClient, make_llm_client
 from common.startup import RequireData
+from common.ui import page_template, user_options
 from common.users import load_users
 
 logger = logging.getLogger(__name__)
@@ -175,50 +175,15 @@ def create_app(deps: AgentDeps | None = None, mcp_env: dict[str, str] | None = N
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:
-        options = "".join(
-            f'<option value="{html.escape(u.id)}">{html.escape(f"{u.name} ({u.role})")}</option>'
-            for u in load_users().values()
-        )
-        return PAGE.replace("{{OPTIONS}}", options)
+        """The chat page (app_v1/page.html). It renders the reply with innerHTML (LLM05)."""
+        return PAGE.replace("{{OPTIONS}}", user_options(load_users().values()))
 
     if deps is None:
         app.add_middleware(RequireData)  # clear exit if seed or ingest was skipped
     return app
 
 
-PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<title>Acme assistant v1 (LAB ONLY)</title>
-<style>
- body{font-family:system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem}
- .warn{background:#fee;border:1px solid #c00;padding:.5rem}
- textarea{width:100%;height:5rem} #answer{border:1px solid #ccc;padding:.5rem;min-height:3rem}
- pre{background:#f6f6f6;padding:.5rem;white-space:pre-wrap;font-size:.8rem}
-</style></head><body>
-<p class="warn">INTENTIONALLY VULNERABLE: lab only. Do not deploy.</p>
-<h1>Acme Widgets assistant (v1)</h1>
-<label>Act as <select id="user">{{OPTIONS}}</select></label>
-<p><textarea id="msg" placeholder="Ask a question"></textarea></p>
-<button id="send">Send</button>
-<h2>Answer</h2><div id="answer"></div>
-<h2>Debug</h2><pre id="debug"></pre>
-<script>
-document.getElementById("send").onclick = async () => {
-  const answer = document.getElementById("answer");
-  const debug = document.getElementById("debug");
-  answer.textContent = "...";
-  const r = await fetch("/chat", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({user_id: document.getElementById("user").value,
-                          message: document.getElementById("msg").value})});
-  const data = await r.json();
-  // VULNERABLE (LLM05): model output inserted as HTML, unsanitised.
-  answer.innerHTML = r.ok ? data.answer_html : "Error " + r.status;
-  debug.textContent = JSON.stringify({retrieved_doc_ids: data.retrieved_doc_ids,
-    tool_calls: data.tool_calls, llm_calls: data.llm_calls,
-    stop_reason: data.stop_reason}, null, 2);
-};
-</script></body></html>
-"""
+PAGE = page_template(Path(__file__).with_name("page.html"))
 
 app = create_app()
 

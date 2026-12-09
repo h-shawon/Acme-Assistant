@@ -21,7 +21,6 @@ Fixes compared with app_v1.main:
 
 from __future__ import annotations
 
-import html
 import logging
 import secrets
 import sqlite3
@@ -68,6 +67,7 @@ from common.identity import (
 from common.ingest import COLLECTION_NAME, open_client
 from common.llm import LLMClient, make_llm_client
 from common.startup import RequireData
+from common.ui import page_template, user_options
 from common.users import User, load_users
 from mcp_server_v2.server import APPROVAL_META, IDENTITY_META, denial_reason
 
@@ -415,65 +415,23 @@ def _add_routes(app: FastAPI) -> None:
     async def index() -> Response:
         """The chat page. answer_html is escaped by app_v2.render; the CSP is a second layer:
         only this page's own nonce'd script runs, so injected markup could not run script."""
-        options = "".join(
-            f'<option value="{html.escape(u.id)}">{html.escape(f"{u.name} ({u.role})")}</option>'
-            for u in load_users().values()
-        )
         nonce = secrets.token_urlsafe(16)
-        page = PAGE.replace("{{OPTIONS}}", options).replace("{{NONCE}}", nonce)
+        # Nonce first, options last: no text from the user list can become a nonce slot.
+        page = PAGE.replace("{{NONCE}}", nonce)
+        page = page.replace("{{OPTIONS}}", user_options(load_users().values()))
         return HTMLResponse(page, headers={"Content-Security-Policy": csp(nonce)})
 
 
 def csp(nonce: str) -> str:
-    """No inline script without the nonce, no third-party loads, no framing."""
+    """No script or style without the nonce, no third-party loads, no framing."""
     return (
-        f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
+        f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
         "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; "
         "frame-ancestors 'none'"
     )
 
 
-PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<title>Acme assistant v2</title>
-<style>
- body{font-family:system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem}
- textarea{width:100%;height:5rem} #answer{border:1px solid #ccc;padding:.5rem;min-height:3rem}
- pre{background:#f6f6f6;padding:.5rem;white-space:pre-wrap;font-size:.8rem}
-</style></head><body>
-<h1>Acme Widgets assistant (v2)</h1>
-<p><label>Sign in as <select id="user">{{OPTIONS}}</select></label>
-<button id="login">Sign in</button> <span id="who"></span></p>
-<p><textarea id="msg" placeholder="Ask a question" maxlength="2000"></textarea></p>
-<button id="send">Send</button>
-<h2>Answer</h2><div id="answer"></div>
-<h2>Debug</h2><pre id="debug"></pre>
-<script nonce="{{NONCE}}">
-let token = null;
-document.getElementById("login").onclick = async () => {
-  const r = await fetch("/login", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({user_id: document.getElementById("user").value})});
-  const data = await r.json();
-  token = r.ok ? data.token : null;  // kept in memory only, never in localStorage
-  document.getElementById("who").textContent = r.ok ? "signed in as " + data.user_id : "failed";
-};
-document.getElementById("send").onclick = async () => {
-  const answer = document.getElementById("answer");
-  answer.textContent = "...";
-  const r = await fetch("/chat", {method: "POST", headers: {"Content-Type": "application/json",
-    "Authorization": "Bearer " + token},
-    body: JSON.stringify({message: document.getElementById("msg").value})});
-  const data = await r.json();
-  // answer_html is built by app_v2.render: every character escaped, then only safe tags and
-  // https://*.acme.test links added. Errors stay plain text.
-  if (r.ok) { answer.innerHTML = data.answer_html; }
-  else { answer.textContent = "Error " + r.status; }
-  document.getElementById("debug").textContent = JSON.stringify({
-    retrieved_doc_ids: data.retrieved_doc_ids, tool_calls: data.tool_calls,
-    llm_calls: data.llm_calls, stop_reason: data.stop_reason}, null, 2);
-};
-</script></body></html>
-"""
+PAGE = page_template(Path(__file__).with_name("page.html"))
 
 app = create_app()
 

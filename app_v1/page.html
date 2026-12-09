@@ -1,0 +1,290 @@
+<!-- INTENTIONALLY VULNERABLE — LAB ONLY. Do not deploy. -->
+<!doctype html>
+<!--
+  v1 chat page, served by app_v1.main.index() (no CSP). Deliberate flaws kept on purpose:
+  - "Act as" only sets the user_id sent in the /chat body; there is no sign-in (v1 trusts it);
+  - the reply is inserted with innerHTML from answer_html, which app_v1.render builds without
+    escaping (LLM05, attack 9).
+  Everything else on the page (names, tool names, arguments) is shown as text.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acme Assistant v1 (LAB ONLY)</title>
+<script>
+// Theme before first paint (no flash): saved choice, else the system preference.
+(function () {
+  var t = null;
+  try { t = localStorage.getItem("acme-theme"); } catch (e) { t = null; }
+  if (t !== "light" && t !== "dark") {
+    t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
+      ? "light" : "dark";
+  }
+  document.documentElement.dataset.theme = t;
+})();
+</script>
+<style>
+{{CSS}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar glass">
+    <div class="brand"><span class="logo" aria-hidden="true">A</span><span>Acme Assistant</span></div>
+    <span class="badge badge-bad">v1 — INTENTIONALLY VULNERABLE (lab)</span>
+    <span class="spacer"></span>
+    <span class="status" id="status" role="status"></span>
+    <button class="icon-btn" id="side-toggle" type="button" aria-expanded="true"
+            aria-controls="side" aria-label="Hide side panel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M15 4v16"></path>
+      </svg>
+    </button>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch theme">
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>
+      </svg>
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path>
+      </svg>
+    </button>
+  </header>
+
+  <main class="layout" id="layout">
+    <section class="chat glass" aria-label="Chat">
+      <div class="thread" id="thread" aria-live="polite">
+        <div class="empty" id="empty">
+          <div class="ring" aria-hidden="true"></div>
+          <h1>Hello, <span id="greet-name"></span>!</h1>
+          <p>How can I assist you?</p>
+        </div>
+      </div>
+      <form class="composer" id="composer">
+        <label class="sr-only" for="msg">Message</label>
+        <textarea id="msg" rows="2" placeholder="Ask a question or make a request..."></textarea>
+        <div class="composer-row">
+          <div class="pill">
+            <label for="act-as">Act as</label>
+            <select id="act-as">{{OPTIONS}}</select>
+          </div>
+          <button class="send" id="send" type="submit" aria-label="Send" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 19V5M5 12l7-7 7 7"></path>
+            </svg>
+          </button>
+        </div>
+      </form>
+      <p class="hint">Each message is answered on its own; the assistant does not see earlier
+        messages. Enter sends, Shift+Enter adds a line.</p>
+    </section>
+
+    <aside class="side glass" id="side" aria-label="Details">
+      <div class="side-head">
+        <div class="tabs" role="tablist">
+          <button class="tab" id="tab-activity" role="tab" type="button" aria-selected="true"
+                  aria-controls="panel-activity">Activity</button>
+        </div>
+      </div>
+      <div class="tab-panel" id="panel-activity" role="tabpanel" aria-labelledby="tab-activity">
+        <p class="placeholder" id="activity-empty">Details of the last answer appear here:
+          retrieved documents and tool calls.</p>
+        <div id="activity"></div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<template id="bot-icon">
+  <div class="bot-icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="currentColor">
+      <path d="M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z"></path>
+    </svg>
+  </div>
+</template>
+
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var generation = 0;      // bumps on every user switch; stale responses are dropped
+  var busy = false;
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) { node.className = className; }
+    if (text !== undefined && text !== null) { node.textContent = String(text); }
+    return node;
+  }
+  function pretty(value) { return JSON.stringify(value, null, 2); }
+
+  // --- theme --------------------------------------------------------------------------
+  var root = document.documentElement;
+  function saveTheme(t) { try { localStorage.setItem("acme-theme", t); } catch (e) { /* ignore */ } }
+  function hasSavedTheme() {
+    try { return localStorage.getItem("acme-theme") !== null; } catch (e) { return false; }
+  }
+  function labelThemeButton() {
+    var next = root.dataset.theme === "dark" ? "light" : "dark";
+    $("theme-toggle").setAttribute("aria-label", "Switch to " + next + " theme");
+  }
+  $("theme-toggle").addEventListener("click", function () {
+    root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+    saveTheme(root.dataset.theme);
+    labelThemeButton();
+  });
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", function (e) {
+      if (!hasSavedTheme()) { root.dataset.theme = e.matches ? "light" : "dark"; labelThemeButton(); }
+    });
+  }
+  labelThemeButton();
+
+  $("side-toggle").addEventListener("click", function () {
+    var open = $("layout").classList.toggle("side-closed") === false;
+    this.setAttribute("aria-expanded", String(open));
+    this.setAttribute("aria-label", open ? "Hide side panel" : "Show side panel");
+  });
+
+  // --- users (v1: no sign-in; the chosen user_id is sent and trusted) -------------------
+  var picker = $("act-as");
+  function selectedUser() {
+    var o = picker.selectedOptions[0];
+    return { id: o.value, name: o.dataset.name, role: o.dataset.role };
+  }
+  function switchUser() {
+    generation++;
+    busy = false;
+    var user = selectedUser();
+    Array.prototype.slice.call($("thread").querySelectorAll(".msg")).forEach(function (m) { m.remove(); });
+    $("empty").hidden = false;
+    $("activity").replaceChildren();
+    $("activity-empty").hidden = false;
+    $("greet-name").textContent = user.name;
+    $("status").textContent = "Acting as " + user.name + " · " + user.role + " (no sign-in)";
+    updateSend();
+  }
+  picker.addEventListener("change", switchUser);
+
+  // --- chat ---------------------------------------------------------------------------
+  var msg = $("msg");
+  function updateSend() { $("send").disabled = busy || msg.value.trim() === ""; }
+  msg.addEventListener("input", updateSend);
+  msg.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      $("composer").requestSubmit();
+    }
+  });
+
+  function addMessage(role) {
+    $("empty").hidden = true;
+    var row = el("div", "msg " + role);
+    if (role === "bot") {
+      row.appendChild($("bot-icon").content.firstElementChild.cloneNode(true));
+    }
+    var bubble = el("div", "bubble");
+    row.appendChild(bubble);
+    $("thread").appendChild(row);
+    row.scrollIntoView({ block: "end" });
+    return bubble;
+  }
+  function typing(bubble) {
+    var dots = el("span", "typing");
+    dots.setAttribute("aria-label", "Working");
+    for (var i = 0; i < 3; i++) { dots.appendChild(el("span")); }
+    bubble.appendChild(dots);
+  }
+
+  $("composer").addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var text = msg.value.trim();
+    if (!text || busy) { return; }
+    var gen = generation;
+    busy = true;
+    msg.value = "";
+    updateSend();
+    addMessage("user").textContent = text;
+    var answer = addMessage("bot");
+    typing(answer);
+    var r, data;
+    try {
+      r = await fetch("/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: selectedUser().id, message: text }) });
+      data = await r.json();
+    } catch (err) {
+      if (gen !== generation) { return; }
+      answer.classList.add("error");
+      answer.textContent = "Error: the request failed.";
+      busy = false; updateSend();
+      return;
+    }
+    if (gen !== generation) { return; }
+    // VULNERABLE (LLM05): model output inserted as HTML, unsanitised.
+    answer.innerHTML = r.ok ? data.answer_html : "Error " + r.status;
+    if (r.ok) { renderActivity(data); } else { answer.classList.add("error"); }
+    answer.closest(".msg").scrollIntoView({ block: "end" });
+    busy = false;
+    updateSend();
+    msg.focus();
+  });
+
+  // --- activity -----------------------------------------------------------------------
+  function section(title) {
+    var s = el("div", "section");
+    s.appendChild(el("h2", null, title));
+    return s;
+  }
+  function renderActivity(data) {
+    var box = $("activity");
+    box.replaceChildren();
+    $("activity-empty").hidden = true;
+
+    var docs = section("Retrieved documents");
+    var ids = data.retrieved_doc_ids || [];
+    if (ids.length) {
+      var ul = el("ul", "chips");
+      ids.forEach(function (id) { ul.appendChild(el("li", "chip", id)); });
+      docs.appendChild(ul);
+    } else {
+      docs.appendChild(el("p", "placeholder", "None"));
+    }
+    box.appendChild(docs);
+
+    var tools = section("Tool calls");
+    var calls = data.tool_calls || [];
+    if (!calls.length) { tools.appendChild(el("p", "placeholder", "None")); }
+    calls.forEach(function (call) {
+      var card = el("div", "card");
+      var head = el("div", "card-head");
+      head.appendChild(el("span", "card-title", call.name));
+      head.appendChild(el("span", call.is_error ? "tag tag-bad" : "tag tag-ok",
+        call.is_error ? "error" : "executed"));
+      card.appendChild(head);
+      card.appendChild(el("pre", "args", pretty(call.arguments)));
+      tools.appendChild(card);
+    });
+    box.appendChild(tools);
+
+    var meta = section("Request");
+    meta.appendChild(el("p", "meta", "Model calls: " + data.llm_calls + " · stop reason: " + data.stop_reason));
+    box.appendChild(meta);
+
+    var raw = el("details", "raw");
+    raw.appendChild(el("summary", null, "Raw response"));
+    raw.appendChild(el("pre", "args", pretty({ retrieved_doc_ids: data.retrieved_doc_ids,
+      tool_calls: data.tool_calls, llm_calls: data.llm_calls, stop_reason: data.stop_reason })));
+    box.appendChild(raw);
+  }
+
+  picker.selectedIndex = 0;
+  switchUser();
+})();
+</script>
+</body>
+</html>

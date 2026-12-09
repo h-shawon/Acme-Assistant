@@ -60,7 +60,8 @@ python data/seed.py && python -m common.ingest     # once, or to reset the data
 uvicorn app_v1.main:app --host 127.0.0.1 --port 8001
 ```
 
-Open http://127.0.0.1:8001, pick a user and ask a question. The app starts
+Open http://127.0.0.1:8001, choose a user with **Act as** and ask a question (v1 just
+sends that `user_id` with each message). The app starts
 `mcp_server_v1` as a stdio subprocess. `send_email` writes JSON files to `outbox/`; no
 email is sent. Re-run `python data/seed.py` to undo tickets created while testing.
 
@@ -78,8 +79,9 @@ python -c "import secrets; print(secrets.token_hex(32))"   # once for each key
 uvicorn app_v2.main:app --host 127.0.0.1 --port 8002
 ```
 
-Open http://127.0.0.1:8002, pick a user and sign in (`POST /login` issues a signed session
-token; there is no password: a stand-in for company SSO), then chat. `POST /chat` needs
+Open http://127.0.0.1:8002. The page signs in as Ivy Intern on load and again whenever you
+change **Act as** (`POST /login` issues a signed session token, kept in page memory only;
+there is no password: a stand-in for company SSO), then chat. `POST /chat` needs
 `Authorization: Bearer <token>`; a `user_id` in the body is ignored. Every request,
 retrieval, tool call and denial reason goes to `audit.log` (JSON lines, never a token).
 Controls: authenticated sessions, authorised retrieval, untrusted-data wrapping of
@@ -89,7 +91,8 @@ stripping, and limits (2,000-character messages, 20 requests per minute per user
 
 **Approvals.** `send_email` and `create_ticket` never run from the chat: they become pending
 actions (an email outside `@acme.test` is refused outright). An exec, or a manager in the
-requester's department, decides; nobody approves their own action:
+requester's department, decides; nobody approves their own action. As a manager or exec,
+use the page's **Approvals** tab (full arguments, Approve / Reject), or the API:
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8002/approvals        # list

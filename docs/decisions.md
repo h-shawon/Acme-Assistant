@@ -516,3 +516,27 @@ What we chose, what we rejected, and why. Newest phase last.
   prints the full traceback of anything raised in the lifespan, `SystemExit` included.
 - **Why:** a fresh-clone test showed v1 crashing with a raw chromadb `NotFoundError`. A
   usability fix, not a security control, so adding it to v1 leaves v1 exactly as vulnerable.
+
+### UI redesign: one look for both chat pages, theme switch and "Act as"
+- **Chose:** a dark glass-style chat page with a light theme, shared CSS (`common/ui.css`)
+  inlined into each app's own template (`app_v1/page.html`, `app_v2/page.html`), so each
+  page is still one self-contained response. Only presentation is shared; each app keeps its
+  own script, so v1's unsafe rendering cannot reach v2. Only two new features: the theme
+  switch (system preference by default, saved choice in `localStorage` behind try/catch, set
+  in `<head>` before first paint) and "Act as". On v2 "Act as" calls `POST /login` (Ivy
+  Intern, the lowest privilege, on load); the token stays in page memory. Switching users
+  clears the thread and the side panel. A hint says each message is answered on its own,
+  because `/chat` is stateless.
+- **Rejected:** fake controls (history, voice, attachments, copy, avatars); web fonts,
+  icon libraries or images (v2 allows no external loads; icons are inline SVG).
+- **No security behaviour changed:** no API, control or attack changed. v1 still inserts
+  the reply with `innerHTML` (LLM05, attack 9), still trusts the chosen `user_id`, and keeps
+  its LAB ONLY label and 127.0.0.1 binding. v2 inserts only `answer_html` as HTML; names,
+  tool names, reasons and approval arguments go in with `textContent`. Tests check both.
+
+### CSP tightened during UI redesign: style-src now nonce-only
+- **Chose:** v2's `style-src` changed from `'unsafe-inline'` to the same per-response nonce
+  as `script-src`. The page's one `<style>` carries the nonce and it uses no `style`
+  attributes. A unit test asserts the exact header.
+- **Why:** stricter, not weaker. Injected markup can no longer apply its own styles either
+  (for example to hide or overlay parts of the page), on top of not running script.

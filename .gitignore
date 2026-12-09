@@ -20,3 +20,6 @@ audit.log
 .attack-runs/
 outbox/*
 !outbox/.gitkeep
+
+# Local UI screenshots (never committed)
+.screenshots/

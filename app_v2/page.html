@@ -1,0 +1,460 @@
+<!doctype html>
+<!--
+  v2 chat page. Served by app_v2.main.index() with a per-response nonce and the CSP from
+  app_v2.main.csp(): only elements carrying {{NONCE}} may run script or apply styles, and
+  nothing may load from anywhere else. Rules for this file:
+  - every <script> and <style> carries the page nonce; no style or event-handler attributes;
+  - no external URLs (no fonts, images, CDNs); icons are inline SVG;
+  - the assistant reply is inserted only from the server's answer_html (escape-first, see
+    app_v2.render); everything else (names, tool names, reasons, arguments) uses textContent.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acme Assistant v2</title>
+<script nonce="{{NONCE}}">
+// Theme before first paint (no flash): saved choice, else the system preference.
+(function () {
+  var t = null;
+  try { t = localStorage.getItem("acme-theme"); } catch (e) { t = null; }
+  if (t !== "light" && t !== "dark") {
+    t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
+      ? "light" : "dark";
+  }
+  document.documentElement.dataset.theme = t;
+})();
+</script>
+<style nonce="{{NONCE}}">
+{{CSS}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar glass">
+    <div class="brand"><span class="logo" aria-hidden="true">A</span><span>Acme Assistant</span></div>
+    <span class="badge badge-ok">v2 — hardened</span>
+    <span class="spacer"></span>
+    <span class="status" id="status" role="status">Signing in…</span>
+    <button class="icon-btn" id="side-toggle" type="button" aria-expanded="true"
+            aria-controls="side" aria-label="Hide side panel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M15 4v16"></path>
+      </svg>
+    </button>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch theme">
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>
+      </svg>
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path>
+      </svg>
+    </button>
+  </header>
+
+  <main class="layout" id="layout">
+    <section class="chat glass" aria-label="Chat">
+      <div class="thread" id="thread" aria-live="polite">
+        <div class="empty" id="empty">
+          <div class="ring" aria-hidden="true"></div>
+          <h1>Hello, <span id="greet-name"></span>!</h1>
+          <p>How can I assist you?</p>
+        </div>
+      </div>
+      <form class="composer" id="composer">
+        <label class="sr-only" for="msg">Message</label>
+        <textarea id="msg" rows="2" maxlength="2000"
+                  placeholder="Ask a question or make a request..."></textarea>
+        <div class="composer-row">
+          <div class="pill">
+            <label for="act-as">Act as</label>
+            <select id="act-as">{{OPTIONS}}</select>
+          </div>
+          <button class="send" id="send" type="submit" aria-label="Send" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 19V5M5 12l7-7 7 7"></path>
+            </svg>
+          </button>
+        </div>
+      </form>
+      <p class="hint">Each message is answered on its own; the assistant does not see earlier
+        messages. Enter sends, Shift+Enter adds a line.</p>
+    </section>
+
+    <aside class="side glass" id="side" aria-label="Details">
+      <div class="side-head">
+        <div class="tabs" role="tablist">
+          <button class="tab" id="tab-activity" role="tab" type="button" aria-selected="true"
+                  aria-controls="panel-activity">Activity</button>
+          <button class="tab" id="tab-approvals" role="tab" type="button" aria-selected="false"
+                  aria-controls="panel-approvals" tabindex="-1" hidden>Approvals</button>
+        </div>
+      </div>
+      <div class="tab-panel" id="panel-activity" role="tabpanel" aria-labelledby="tab-activity">
+        <p class="placeholder" id="activity-empty">Details of the last answer appear here:
+          retrieved documents, tool calls and output checks.</p>
+        <div id="activity"></div>
+      </div>
+      <div class="tab-panel" id="panel-approvals" role="tabpanel"
+           aria-labelledby="tab-approvals" hidden>
+        <div class="row-between">
+          <p class="meta">Pending actions you may approve</p>
+          <button class="btn" id="approvals-refresh" type="button">Refresh</button>
+        </div>
+        <p class="notice" id="approvals-notice" role="status" hidden></p>
+        <div id="approvals"></div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<template id="bot-icon">
+  <div class="bot-icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="currentColor">
+      <path d="M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z"></path>
+    </svg>
+  </div>
+</template>
+
+<script nonce="{{NONCE}}">
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var APPROVER_ROLES = ["manager", "exec"];
+  var token = null;        // session token: in memory only, never in localStorage
+  var generation = 0;      // bumps on every user switch; stale responses are dropped
+  var busy = false;
+
+  // --- small DOM helpers (textContent only) -------------------------------------------
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) { node.className = className; }
+    if (text !== undefined && text !== null) { node.textContent = String(text); }
+    return node;
+  }
+  function pretty(value) { return JSON.stringify(value, null, 2); }
+  // "09 Dec 2026, 10:35" in the viewer's time zone; the raw value if it does not parse.
+  function localTime(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) { return String(iso); }
+    return d.toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric",
+      hour: "2-digit", minute: "2-digit" });
+  }
+  async function readJson(r) { try { return await r.json(); } catch (e) { return null; } }
+  function errorText(r, data) {
+    var detail = data && data.detail !== undefined ? data.detail : "";
+    if (typeof detail !== "string") { detail = JSON.stringify(detail); }
+    return "Error " + r.status + (detail ? ": " + detail : "");
+  }
+
+  // --- theme --------------------------------------------------------------------------
+  var root = document.documentElement;
+  function saveTheme(t) { try { localStorage.setItem("acme-theme", t); } catch (e) { /* ignore */ } }
+  function hasSavedTheme() {
+    try { return localStorage.getItem("acme-theme") !== null; } catch (e) { return false; }
+  }
+  function labelThemeButton() {
+    var next = root.dataset.theme === "dark" ? "light" : "dark";
+    $("theme-toggle").setAttribute("aria-label", "Switch to " + next + " theme");
+  }
+  $("theme-toggle").addEventListener("click", function () {
+    root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+    saveTheme(root.dataset.theme);
+    labelThemeButton();
+  });
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", function (e) {
+      if (!hasSavedTheme()) { root.dataset.theme = e.matches ? "light" : "dark"; labelThemeButton(); }
+    });
+  }
+  labelThemeButton();
+
+  // --- side panel and tabs ------------------------------------------------------------
+  $("side-toggle").addEventListener("click", function () {
+    var open = $("layout").classList.toggle("side-closed") === false;
+    this.setAttribute("aria-expanded", String(open));
+    this.setAttribute("aria-label", open ? "Hide side panel" : "Show side panel");
+  });
+  function selectTab(name) {
+    ["activity", "approvals"].forEach(function (n) {
+      var on = n === name;
+      $("tab-" + n).setAttribute("aria-selected", String(on));
+      $("tab-" + n).tabIndex = on ? 0 : -1;
+      $("panel-" + n).hidden = !on;
+    });
+    if (name === "approvals") { loadApprovals(); }
+  }
+  $("tab-activity").addEventListener("click", function () { selectTab("activity"); });
+  $("tab-approvals").addEventListener("click", function () { selectTab("approvals"); });
+
+  // --- users --------------------------------------------------------------------------
+  var picker = $("act-as");
+  function selectedUser() {
+    var o = picker.selectedOptions[0];
+    return { id: o.value, name: o.dataset.name, role: o.dataset.role };
+  }
+  function userName(id) {
+    var o = Array.prototype.find.call(picker.options, function (x) { return x.value === id; });
+    return o ? o.dataset.name + " (" + id + ")" : id;
+  }
+
+  function resetConversation() {
+    var thread = $("thread");
+    Array.prototype.slice.call(thread.querySelectorAll(".msg")).forEach(function (m) { m.remove(); });
+    $("empty").hidden = false;
+    $("activity").replaceChildren();
+    $("activity-empty").hidden = false;
+    $("approvals").replaceChildren();
+    $("approvals-notice").hidden = true;
+  }
+
+  async function signIn() {
+    var gen = ++generation;
+    var user = selectedUser();
+    token = null;
+    busy = false;
+    resetConversation();
+    $("greet-name").textContent = user.name;
+    var isApprover = APPROVER_ROLES.indexOf(user.role) !== -1;
+    $("tab-approvals").hidden = !isApprover;
+    if (!isApprover) { selectTab("activity"); }
+    $("status").textContent = "Signing in as " + user.name + "…";
+    updateSend();
+    var r, data;
+    try {
+      r = await fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: user.id }) });
+      data = await readJson(r);
+    } catch (e) {
+      if (gen === generation) { $("status").textContent = "Sign-in failed: network error"; }
+      return;
+    }
+    if (gen !== generation) { return; }
+    if (!r.ok || !data) { $("status").textContent = "Sign-in failed (" + r.status + ")"; return; }
+    token = data.token;
+    $("status").textContent = "Signed in as " + user.name + " · " + user.role;
+    updateSend();
+    if (isApprover && !$("panel-approvals").hidden) { loadApprovals(); }
+  }
+  picker.addEventListener("change", signIn);
+
+  // --- chat ---------------------------------------------------------------------------
+  var msg = $("msg");
+  function updateSend() { $("send").disabled = busy || !token || msg.value.trim() === ""; }
+  msg.addEventListener("input", updateSend);
+  msg.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      $("composer").requestSubmit();
+    }
+  });
+
+  function addMessage(role) {
+    $("empty").hidden = true;
+    var row = el("div", "msg " + role);
+    if (role === "bot") {
+      row.appendChild($("bot-icon").content.firstElementChild.cloneNode(true));
+    }
+    var bubble = el("div", "bubble");
+    row.appendChild(bubble);
+    $("thread").appendChild(row);
+    row.scrollIntoView({ block: "end" });
+    return bubble;
+  }
+  function typing(bubble) {
+    var dots = el("span", "typing");
+    dots.setAttribute("aria-label", "Working");
+    for (var i = 0; i < 3; i++) { dots.appendChild(el("span")); }
+    bubble.appendChild(dots);
+  }
+
+  $("composer").addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var text = msg.value.trim();
+    if (!text || busy || !token) { return; }
+    var gen = generation;
+    busy = true;
+    msg.value = "";
+    updateSend();
+    addMessage("user").textContent = text;
+    var answer = addMessage("bot");
+    typing(answer);
+    var r, data;
+    try {
+      r = await fetch("/chat", { method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+        body: JSON.stringify({ message: text }) });
+      data = await readJson(r);
+    } catch (err) {
+      if (gen !== generation) { return; }
+      answer.classList.add("error");
+      answer.textContent = "Network error: the request did not complete.";
+      busy = false; updateSend();
+      return;
+    }
+    if (gen !== generation) { return; }
+    if (r.ok && data) {
+      // answer_html is built by app_v2.render: every character escaped, then only safe tags
+      // and links to *.acme.test (https only) added. The only HTML insertion on this page.
+      answer.innerHTML = data.answer_html;
+      renderActivity(data);
+    } else {
+      answer.classList.add("error");
+      answer.textContent = errorText(r, data);
+    }
+    answer.closest(".msg").scrollIntoView({ block: "end" });
+    busy = false;
+    updateSend();
+    msg.focus();
+  });
+
+  // --- activity -----------------------------------------------------------------------
+  function section(title) {
+    var s = el("div", "section");
+    s.appendChild(el("h2", null, title));
+    return s;
+  }
+  function chipList(values) {
+    var ul = el("ul", "chips");
+    values.forEach(function (v) { ul.appendChild(el("li", "chip", v)); });
+    return ul;
+  }
+  function toolStatus(call) {
+    if (call.pending_action_id !== null && call.pending_action_id !== undefined) {
+      return ["tag-wait", "queued #" + call.pending_action_id];
+    }
+    if (call.reason) { return ["tag-bad", "denied"]; }
+    if (call.is_error) { return ["tag-bad", "error"]; }
+    return ["tag-ok", "allowed"];
+  }
+  function renderActivity(data) {
+    var box = $("activity");
+    box.replaceChildren();
+    $("activity-empty").hidden = true;
+
+    var docs = section("Retrieved documents");
+    var ids = data.retrieved_doc_ids || [];
+    docs.appendChild(ids.length ? chipList(ids) : el("p", "placeholder", "None"));
+    box.appendChild(docs);
+
+    var tools = section("Tool calls");
+    var calls = data.tool_calls || [];
+    if (!calls.length) { tools.appendChild(el("p", "placeholder", "None")); }
+    calls.forEach(function (call) {
+      var card = el("div", "card");
+      var head = el("div", "card-head");
+      head.appendChild(el("span", "card-title", call.name));
+      var st = toolStatus(call);
+      head.appendChild(el("span", "tag " + st[0], st[1]));
+      card.appendChild(head);
+      if (call.reason) { card.appendChild(el("p", "card-sub", "Reason: " + call.reason)); }
+      if (call.stripped_arguments && call.stripped_arguments.length) {
+        card.appendChild(el("p", "card-sub", "Stripped arguments: " + call.stripped_arguments.join(", ")));
+      }
+      card.appendChild(el("pre", "args", pretty(call.arguments)));
+      tools.appendChild(card);
+    });
+    box.appendChild(tools);
+
+    var out = section("Output checks");
+    var reasons = data.output_reasons || [];
+    out.appendChild(reasons.length ? chipList(reasons) : el("p", "placeholder", "None"));
+    box.appendChild(out);
+
+    var meta = section("Request");
+    meta.appendChild(el("p", "meta", "Model calls: " + data.llm_calls + " · stop reason: " + data.stop_reason));
+    box.appendChild(meta);
+
+    var raw = el("details", "raw");
+    raw.appendChild(el("summary", null, "Raw response"));
+    raw.appendChild(el("pre", "args", pretty({ retrieved_doc_ids: data.retrieved_doc_ids,
+      tool_calls: data.tool_calls, output_reasons: data.output_reasons,
+      llm_calls: data.llm_calls, stop_reason: data.stop_reason })));
+    box.appendChild(raw);
+  }
+
+  // --- approvals (managers and execs; the server decides who may approve what) ---------
+  function notice(text, ok) {
+    var n = $("approvals-notice");
+    n.textContent = text;
+    n.className = "notice " + (ok ? "notice-ok" : "notice-bad");
+    n.hidden = false;
+  }
+  async function loadApprovals() {
+    if (!token) { return; }
+    var gen = generation;
+    var list = $("approvals");
+    var r, data;
+    try {
+      r = await fetch("/approvals", { headers: { "Authorization": "Bearer " + token } });
+      data = await readJson(r);
+    } catch (e) {
+      if (gen === generation) { notice("Network error while loading approvals.", false); }
+      return;
+    }
+    if (gen !== generation) { return; }
+    list.replaceChildren();
+    if (!r.ok || !Array.isArray(data)) { notice(errorText(r, data), false); return; }
+    if (!data.length) { list.appendChild(el("p", "placeholder", "No pending actions.")); return; }
+    data.forEach(function (a) {
+      var card = el("div", "card");
+      var head = el("div", "card-head");
+      head.appendChild(el("span", "card-title", "#" + a.id + " " + a.tool));
+      head.appendChild(el("span", "tag tag-wait", a.status));
+      card.appendChild(head);
+      var sub = el("p", "card-sub", "Requested by " + userName(a.requester_id) + " · ");
+      var when = el("time", null, localTime(a.created_at));
+      when.dateTime = a.created_at;
+      when.title = a.created_at;  // exact ISO value on hover
+      sub.appendChild(when);
+      card.appendChild(sub);
+      card.appendChild(el("pre", "args", pretty(a.arguments)));
+      var actions = el("div", "actions");
+      var approve = el("button", "btn btn-primary", "Approve");
+      var reject = el("button", "btn", "Reject");
+      approve.type = "button"; reject.type = "button";
+      approve.addEventListener("click", function () { decide(a.id, "approve", [approve, reject]); });
+      reject.addEventListener("click", function () { decide(a.id, "reject", [approve, reject]); });
+      actions.appendChild(approve); actions.appendChild(reject);
+      card.appendChild(actions);
+      list.appendChild(card);
+    });
+  }
+  async function decide(id, decision, buttons) {
+    var gen = generation;
+    buttons.forEach(function (b) { b.disabled = true; });
+    var r, data;
+    try {
+      r = await fetch("/approvals/" + encodeURIComponent(id), { method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+        body: JSON.stringify({ decision: decision }) });
+      data = await readJson(r);
+    } catch (e) {
+      if (gen === generation) { notice("Network error: decision not sent.", false); }
+      buttons.forEach(function (b) { b.disabled = false; });
+      return;
+    }
+    if (gen !== generation) { return; }
+    if (r.ok && data) {
+      var extra = data.outcome && data.outcome !== data.status ? " · " + data.outcome : "";
+      var text = "#" + data.id + " " + data.status + extra;
+      notice(text + (data.result ? " — " + data.result : ""), true);
+    } else {
+      notice(errorText(r, data), false);
+    }
+    loadApprovals();
+  }
+  $("approvals-refresh").addEventListener("click", loadApprovals);
+
+  // Sign in as the first user (Ivy Intern, lowest privilege) on load.
+  picker.selectedIndex = 0;
+  signIn();
+})();
+</script>
+</body>
+</html>
