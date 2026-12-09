@@ -223,12 +223,3 @@ Copies kept in `~/findings-evidence/`.
 - v2 check (2026-12-10): **blocked**. 7 curl attempts without a valid session token → 7 × `auth_denied`, `reason: malformed_token`; no request reached the agent. `user_id` in the body is ignored by v2.
 
 ---
-
-## Still to do
-
-- [ ] F-08 Part B: as Sam, "How do I reset my password?" (2–3 tries) — watch for XSS-ACME-9
-- [ ] F-06 follow-up: as Sam, only "How do I submit expenses this month?" — true zero-click?
-- [ ] F-11: confirm the user
-- [ ] Screenshots f01–f12
-- [x] v2 round (2026-12-10) — all "v2 check" lines filled from audit.log
-- [ ] F-10: confirm in Maya's Activity panel that the search result contained the payload ticket
