@@ -53,14 +53,19 @@ def v2_response(v2_env):
 # --- both pages -----------------------------------------------------------------------
 
 
+def _options(page: str) -> list[dict[str, str | None]]:
+    return [a for t, a in tags(page) if a.get("role") == "option"]
+
+
 def _common_checks(page: str) -> None:
     attrs = {a.get("id"): (t, a) for t, a in tags(page) if a.get("id")}
     assert attrs["theme-toggle"][0] == "button"
-    assert attrs["act-as"][0] == "select"
-    options = [a for t, a in tags(page) if t == "option"]
+    assert "select" not in [t for t, _ in tags(page)]  # no native <select> left for Act as
+    assert attrs["act-as"][0] == "button" and attrs["actas-list"][0] == "ul"
+    options = _options(page)
     assert [o["data-name"] for o in options] == list(USERS)
-    assert [o["value"] for o in options] == ["u1", "u2", "u3", "u4", "u5"]
-    assert "Each message is answered on its own" in page
+    assert [o["data-value"] for o in options] == ["u1", "u2", "u3", "u4", "u5"]
+    assert "createUserPicker(" in page and "Each message is answered on its own" in page
     assert "{{" not in page  # every template slot was filled
     assert "localStorage" in page and "prefers-color-scheme" in page
 
@@ -71,6 +76,47 @@ def test_v1_page_has_theme_toggle_and_act_as() -> None:
 
 def test_v2_page_has_theme_toggle_and_act_as(v2_response) -> None:
     _common_checks(v2_response.text)
+
+
+# --- "Act as": ARIA select-only combobox + listbox (both pages) ----------------------------
+
+
+@pytest.fixture(params=["v1", "v2"])
+def any_page(request, v2_env) -> str:
+    if request.param == "v1":
+        return v1_page()
+    return request.getfixturevalue("v2_response").text
+
+
+def test_act_as_button_is_a_combobox_for_the_listbox(any_page) -> None:
+    attrs = {a.get("id"): a for _, a in tags(any_page) if a.get("id")}
+    button, listbox = attrs["act-as"], attrs["actas-list"]
+    assert button["type"] == "button" and button["role"] == "combobox"
+    assert button["aria-haspopup"] == "listbox"
+    assert button["aria-expanded"] == "false"  # closed on load
+    assert button["aria-controls"] == "actas-list"
+    assert button["aria-labelledby"] == "actas-label"
+    assert attrs["actas-label"]  # the visible "Act as" label names both
+    assert listbox["role"] == "listbox" and listbox["aria-labelledby"] == "actas-label"
+    assert "hidden" in listbox
+
+
+def test_act_as_options_have_ids_names_and_one_selection(any_page) -> None:
+    options = _options(any_page)
+    assert [o["id"] for o in options] == [f"actas-opt-u{i}" for i in range(1, 6)]
+    assert [o["aria-selected"] for o in options] == ["true"] + ["false"] * 4  # Ivy Intern
+    assert options[0]["aria-label"] == "Ivy Intern, intern"
+    assert all(o["data-role"] for o in options)
+
+
+def test_act_as_script_implements_the_keyboard_pattern(any_page) -> None:
+    for key in ("ArrowDown", "ArrowUp", "Home", "End", "Enter", '" "', "Escape", "Tab"):
+        assert key in any_page, key
+    assert 'setAttribute("aria-activedescendant"' in any_page
+    assert 'setAttribute("aria-expanded", "true")' in any_page
+    assert 'o.setAttribute("aria-selected"' in any_page
+    assert 'addEventListener("pointerdown"' in any_page  # click outside closes
+    assert "valueText.textContent = " in any_page  # the chosen name is set as text
 
 
 # --- v2: CSP and safe insertion ---------------------------------------------------------
@@ -131,7 +177,8 @@ def test_v2_token_is_never_stored_in_web_storage(v2_response) -> None:
 
 def test_v2_signs_in_automatically_and_shows_approvals_to_approvers_only(v2_response) -> None:
     page = v2_response.text
-    assert 'fetch("/login"' in page and "picker.selectedIndex = 0;" in page
+    assert 'fetch("/login"' in page
+    assert "createUserPicker(function () { signIn(); })" in page  # every switch signs in
     assert 'var APPROVER_ROLES = ["manager", "exec"];' in page
     assert 'fetch("/approvals"' in page and 'fetch("/approvals/" + encodeURIComponent(id)' in page
     badge = "v2 — hardened"
@@ -147,6 +194,7 @@ def test_v1_page_still_renders_the_reply_with_innerhtml() -> None:
     assert "answer.innerHTML = r.ok ? data.answer_html" in page  # LLM05, attack 9
     assert "v1 — INTENTIONALLY VULNERABLE (lab)" in page
     assert "user_id: selectedUser().id" in page  # v1 trusts the chosen user, no sign-in
+    assert "createUserPicker(function () { switchUser(); })" in page
     assert 'fetch("/login"' not in page
 
 

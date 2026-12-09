@@ -37,7 +37,7 @@ packages = ["common", "app_v1", "mcp_server_v1", "app_v2", "mcp_server_v2"]
 
 [tool.setuptools.package-data]
 # Chat page templates and the shared stylesheet, read at import time.
-common = ["ui.css"]
+common = ["ui.css", "user_picker.js"]
 app_v1 = ["page.html"]
 app_v2 = ["page.html"]
 

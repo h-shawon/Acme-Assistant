@@ -540,3 +540,13 @@ What we chose, what we rejected, and why. Newest phase last.
   attributes. A unit test asserts the exact header.
 - **Why:** stricter, not weaker. Injected markup can no longer apply its own styles either
   (for example to hide or overlay parts of the page), on top of not running script.
+
+### "Act as" is a custom listbox, not a native select
+- **Chose:** a select-only combobox (WAI-ARIA APG pattern) with a glass listbox popover, in
+  `common/user_picker.js`, inlined into both pages' own scripts (v2: under its nonce). Focus
+  stays on the button; `aria-activedescendant` marks the active option; full keyboard
+  support; a click outside or Tab closes. The options are rendered by the server (escaped)
+  and the script only sets text, so sharing it does not carry v1's unsafe rendering (which
+  stays in v1's own chat script) into v2. Each theme also sets `color-scheme`.
+- **Why:** the native list ignores the page theme. **Rejected:** styling `<select>` (the
+  open list cannot be styled consistently across browsers).

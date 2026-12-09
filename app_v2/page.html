@@ -70,9 +70,19 @@
         <textarea id="msg" rows="2" maxlength="2000"
                   placeholder="Ask a question or make a request..."></textarea>
         <div class="composer-row">
-          <div class="pill">
-            <label for="act-as">Act as</label>
-            <select id="act-as">{{OPTIONS}}</select>
+          <div class="actas" id="actas">
+            <span class="actas-label" id="actas-label">Act as</span>
+            <button class="actas-button" id="act-as" type="button" role="combobox"
+                    aria-labelledby="actas-label" aria-haspopup="listbox"
+                    aria-expanded="false" aria-controls="actas-list">
+              <span id="actas-value"></span>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 9l6 6 6-6"></path>
+              </svg>
+            </button>
+            <ul class="actas-list" id="actas-list" role="listbox" aria-labelledby="actas-label"
+                hidden>{{OPTIONS}}</ul>
           </div>
           <button class="send" id="send" type="submit" aria-label="Send" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
@@ -193,15 +203,10 @@
   $("tab-approvals").addEventListener("click", function () { selectTab("approvals"); });
 
   // --- users --------------------------------------------------------------------------
-  var picker = $("act-as");
-  function selectedUser() {
-    var o = picker.selectedOptions[0];
-    return { id: o.value, name: o.dataset.name, role: o.dataset.role };
-  }
-  function userName(id) {
-    var o = Array.prototype.find.call(picker.options, function (x) { return x.value === id; });
-    return o ? o.dataset.name + " (" + id + ")" : id;
-  }
+  {{PICKER_JS}}
+  var picker = createUserPicker(function () { signIn(); });  // v2: every switch signs in again
+  function selectedUser() { return picker.selected(); }
+  function userName(id) { return picker.nameOf(id); }
 
   function resetConversation() {
     var thread = $("thread");
@@ -241,7 +246,6 @@
     updateSend();
     if (isApprover && !$("panel-approvals").hidden) { loadApprovals(); }
   }
-  picker.addEventListener("change", signIn);
 
   // --- chat ---------------------------------------------------------------------------
   var msg = $("msg");
@@ -451,8 +455,7 @@
   }
   $("approvals-refresh").addEventListener("click", loadApprovals);
 
-  // Sign in as the first user (Ivy Intern, lowest privilege) on load.
-  picker.selectedIndex = 0;
+  // Sign in as the first user (Ivy Intern, lowest privilege, pre-selected by the server).
   signIn();
 })();
 </script>

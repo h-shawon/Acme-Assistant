@@ -38,7 +38,11 @@
   --wait-bg: rgba(245, 158, 11, 0.16);
   --wait-fg: #fcd34d;
   --input-bg: rgba(0, 0, 0, 0.28);
+  --popover: rgba(24, 30, 26, 0.92);
+  --hover: rgba(255, 255, 255, 0.08);
 }
+
+html[data-theme="dark"] { color-scheme: dark; }
 
 html[data-theme="light"] {
   color-scheme: light;
@@ -67,6 +71,8 @@ html[data-theme="light"] {
   --wait-bg: #fef3c7;
   --wait-fg: #92400e;
   --input-bg: rgba(255, 255, 255, 0.7);
+  --popover: rgba(255, 255, 255, 0.94);
+  --hover: rgba(16, 32, 20, 0.07);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -218,17 +224,46 @@ html[data-theme="dark"] .icon-sun, html[data-theme="light"] .icon-moon { display
 }
 .composer textarea::placeholder { color: var(--muted); opacity: 1; }
 .composer-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
-.pill {
-  display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px;
-  border-radius: 999px; border: 1px solid var(--border); background: var(--input-bg);
-  font-size: 13px;
+/* "Act as": a select-only combobox; the listbox is a glass popover opening upwards. */
+.actas {
+  position: relative; z-index: 5; display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 3px 3px 12px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--input-bg); font-size: 13px;
 }
-.pill label { color: var(--muted); white-space: nowrap; }
-.pill select {
-  border: 0; background: transparent; padding: 4px 4px; border-radius: 999px;
-  font-weight: 600; cursor: pointer;
+.actas-label { color: var(--muted); white-space: nowrap; }
+.actas-button {
+  display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border: 0;
+  border-radius: 999px; background: transparent; font-weight: 600; cursor: pointer;
+  white-space: nowrap;
 }
-.pill select option { background: var(--bg); color: var(--text); }
+.actas-button:hover, .actas-button[aria-expanded="true"] { background: var(--hover); }
+.actas-button .chevron { width: 14px; height: 14px; transition: transform 0.15s ease; }
+.actas-button[aria-expanded="true"] .chevron { transform: rotate(180deg); }
+.actas-list {
+  position: absolute; left: 0; bottom: calc(100% + 10px); min-width: 264px;
+  max-height: 60vh; overflow-y: auto; margin: 0; padding: 6px; list-style: none;
+  background: var(--popover); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md); box-shadow: var(--shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+}
+.actas-list [role="option"] {
+  display: flex; align-items: center; gap: 10px; padding: 9px 10px 9px 12px;
+  border-radius: var(--radius-sm); cursor: pointer;
+}
+.actas-list [role="option"]:hover, .actas-list [role="option"].active {
+  background: var(--hover);
+}
+.actas-list [role="option"].active { outline: 2px solid var(--focus); outline-offset: -2px; }
+.actas-list [role="option"][aria-selected="true"] { background: var(--ok-bg); }
+.opt-name { flex: 1; font-weight: 600; }
+.role-pill {
+  font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+  color: var(--muted); background: var(--code-bg); border: 1px solid var(--border);
+}
+.opt-check { width: 16px; height: 16px; flex: none; color: var(--ok-fg); visibility: hidden; }
+[aria-selected="true"] > .opt-check { visibility: visible; }
+[aria-selected="true"] > .role-pill { color: var(--text); }  /* >= 4.5:1 on the green row */
 .send {
   margin-left: auto; display: grid; place-items: center; width: 44px; height: 44px;
   border: 0; border-radius: 50%; cursor: pointer; color: var(--on-accent);
