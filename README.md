@@ -50,6 +50,8 @@ uv pip install -e ".[dev]"
 pytest                          # offline: unit tests + scripted attacks, no key needed
 
 cp .env.example .env            # then set the provider, model and API key (examples below)
+
+# Required before launching either app (each stops with a message if one is missing):
 python data/seed.py             # build data/acme.db (synthetic tickets and customers)
 python -m common.ingest         # build the vector store (downloads an ~80 MB local model once)
 ```

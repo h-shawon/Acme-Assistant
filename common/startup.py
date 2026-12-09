@@ -1,0 +1,72 @@
+"""Startup check shared by app_v1 and app_v2: refuse to start without the data they need.
+
+Without it, a fresh clone that skips `python data/seed.py` or `python -m common.ingest`
+crashes on startup with a raw chromadb or sqlite traceback. Here the app stops with one
+line per missing item that says which command to run. Not a security control.
+
+The check runs as a pure ASGI middleware on the `lifespan.startup` event. It answers with
+`lifespan.startup.failed` and its own message instead of raising, because uvicorn prints
+the full traceback of any exception raised in the lifespan, SystemExit included.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from chromadb.errors import NotFoundError
+
+from common.config import get_settings
+from common.ingest import COLLECTION_NAME, open_client
+
+INDEX_MISSING = "No document index found at {path}/. Run: python -m common.ingest"
+DB_MISSING = "No database found at {path}. Run: python data/seed.py"
+
+
+def _index_exists(chroma_path: Path) -> bool:
+    # Check the folder first: PersistentClient creates it if missing, a side effect.
+    if not chroma_path.is_dir():
+        return False
+    try:
+        open_client(chroma_path).get_collection(COLLECTION_NAME)
+    except NotFoundError:
+        return False
+    return True
+
+
+def missing_data(sqlite_path: Path, chroma_path: Path) -> list[str]:
+    """One message per missing item, in the order to fix them (seed first). Empty if ready."""
+    problems = []
+    if not sqlite_path.is_file():
+        problems.append(DB_MISSING.format(path=sqlite_path))
+    if not _index_exists(chroma_path):
+        problems.append(INDEX_MISSING.format(path=str(chroma_path).rstrip("/")))
+    return problems
+
+
+class RequireData:
+    """ASGI middleware: fail lifespan startup cleanly when the DB or the index is missing."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] != "lifespan":
+            await self.app(scope, receive, send)
+            return
+        message = await receive()
+        if message["type"] == "lifespan.startup":
+            settings = get_settings()
+            problems = missing_data(settings.sqlite_path, settings.chroma_path)
+            if problems:
+                await send({"type": "lifespan.startup.failed", "message": "\n".join(problems)})
+                return
+
+        async def replay() -> dict:
+            nonlocal message
+            if message is not None:
+                first, message = message, None
+                return first
+            return await receive()
+
+        await self.app(scope, replay, send)

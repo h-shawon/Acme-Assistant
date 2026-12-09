@@ -508,3 +508,11 @@ What we chose, what we rejected, and why. Newest phase last.
   is an authenticated insider (the intern) attacking through the assistant; the controls
   proven are that `/chat` ignores `user_id` in the body and rejects tampered or expired
   tokens. Real deployments put an identity provider here.
+
+### Startup check: missing database or document index
+- **Chose:** both apps check for `data/acme.db` and the Chroma collection before startup and
+  stop with one line per missing item naming the command to run (seed first, then ingest).
+  It is a pure ASGI middleware that answers `lifespan.startup.failed` itself, because uvicorn
+  prints the full traceback of anything raised in the lifespan, `SystemExit` included.
+- **Why:** a fresh-clone test showed v1 crashing with a raw chromadb `NotFoundError`. A
+  usability fix, not a security control, so adding it to v1 leaves v1 exactly as vulnerable.

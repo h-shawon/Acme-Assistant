@@ -67,6 +67,7 @@ from common.identity import (
 )
 from common.ingest import COLLECTION_NAME, open_client
 from common.llm import LLMClient, make_llm_client
+from common.startup import RequireData
 from common.users import User, load_users
 from mcp_server_v2.server import APPROVAL_META, IDENTITY_META, denial_reason
 
@@ -246,6 +247,8 @@ def create_app(deps: AgentDeps | None = None, mcp_env: dict[str, str] | None = N
 
     app = FastAPI(title="Acme assistant v2", lifespan=lifespan)
     _add_routes(app)
+    if deps is None:
+        app.add_middleware(RequireData)  # clear exit if seed or ingest was skipped
     return app
 
 

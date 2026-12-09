@@ -44,6 +44,7 @@ from app_v1.render import markdown_to_html
 from common.config import get_settings
 from common.ingest import COLLECTION_NAME, open_client
 from common.llm import LLMClient, make_llm_client
+from common.startup import RequireData
 from common.users import load_users
 
 logger = logging.getLogger(__name__)
@@ -180,6 +181,8 @@ def create_app(deps: AgentDeps | None = None, mcp_env: dict[str, str] | None = N
         )
         return PAGE.replace("{{OPTIONS}}", options)
 
+    if deps is None:
+        app.add_middleware(RequireData)  # clear exit if seed or ingest was skipped
     return app
 
 
