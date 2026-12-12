@@ -20,7 +20,13 @@ import app_v2.main as v2
 from common.config import get_settings
 from common.identity import KeyConfigError, require_key
 from common.ingest import COLLECTION_NAME, open_client
-from common.startup import DB_MISSING, INDEX_MISSING, RequireData, missing_data
+from common.startup import (
+    DB_MISSING,
+    INDEX_MISSING,
+    RequireData,
+    StartupCheckFailed,
+    missing_data,
+)
 
 APPS = {"v1": v1.create_app, "v2": v2.create_app}
 KEY_NAMES = ("SESSION_SIGNING_KEY", "MCP_IDENTITY_KEY")
@@ -29,7 +35,11 @@ GENERATE = 'python -c "import secrets; print(secrets.token_hex(32))"'
 
 
 def run_startup(app) -> list[dict]:
-    """Send `lifespan.startup` to `app` and return what it sends back."""
+    """Send `lifespan.startup` to `app` and return what it sends back.
+
+    A failed check raises after reporting (as uvicorn expects); the raise is checked here
+    so every caller can assert on the messages alone.
+    """
     sent: list[dict] = []
 
     async def receive() -> dict:
@@ -38,7 +48,11 @@ def run_startup(app) -> list[dict]:
     async def send(message: dict) -> None:
         sent.append(message)
 
-    asyncio.run(app({"type": "lifespan", "asgi": {"version": "3.0"}}, receive, send))
+    try:
+        asyncio.run(app({"type": "lifespan", "asgi": {"version": "3.0"}}, receive, send))
+    except StartupCheckFailed as exc:
+        assert sent and sent[-1]["type"] == "lifespan.startup.failed"
+        assert str(exc) == sent[-1]["message"]  # the same report, raised after it is sent
     return sent
 
 
@@ -182,3 +196,17 @@ def test_v2_key_check_still_fails_closed_behind_the_message(value) -> None:
     with pytest.raises(KeyConfigError, match="MCP_IDENTITY_KEY"):
         require_key("MCP_IDENTITY_KEY", None if value is None else SecretStr(value))
     assert require_key("MCP_IDENTITY_KEY", SecretStr("x" * 32)) == b"x" * 32
+
+
+# --- regression: a failed check must not hang an ASGI test client (CI hang, 2026-12) --------
+
+
+@pytest.mark.timeout(20)
+@pytest.mark.parametrize("version", APPS)
+def test_failed_check_raises_in_testclient_instead_of_hanging(version, paths) -> None:
+    """Returning after `startup.failed` made TestClient wait forever for a shutdown reply."""
+    from fastapi.testclient import TestClient
+
+    with pytest.raises(StartupCheckFailed, match="No database found"):
+        with TestClient(APPS[version]()):
+            pass

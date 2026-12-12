@@ -32,7 +32,7 @@ jobs:
           .venv/bin/ruff check .
           .venv/bin/ruff format --check .
       - name: Offline tests (no LLM, no .env)
-        run: .venv/bin/python -m pytest -q
+        run: .venv/bin/python -m pytest -v --durations=20
 
   secrets:
     runs-on: ubuntu-latest

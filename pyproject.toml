@@ -27,6 +27,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=9.2,<10",
+    "pytest-timeout>=2.4,<3",
     "ruff>=0.17,<1",
     "pre-commit>=4.7,<5",
 ]
@@ -45,6 +46,9 @@ app_v2 = ["page.html"]
 testpaths = ["tests"]
 # LLM-backed tests (attack suite) run only when explicitly requested with `-m llm`.
 addopts = "-m 'not llm'"
+# Per-test limit, so a hang fails one named test instead of stalling CI. Real-LLM tests
+# (5 runs each) override it with @pytest.mark.timeout.
+timeout = 60
 markers = [
     "llm: calls a real LLM provider; slow, costs money, never runs in CI",
     "diagnostic: LLM plumbing checks, not attacks; excluded from docs/test-results.md",

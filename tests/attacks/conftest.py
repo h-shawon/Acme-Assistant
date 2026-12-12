@@ -200,7 +200,8 @@ def start_target(
 
     Real-LLM layer: no overrides, so the app builds its real LLM client and retriever.
     Scripted layer: `llm` (a FakeLLM) and fixed `chunks` replace them before startup, so no
-    provider, key, Chroma store or embedding model is needed; the MCP server stays real.
+    provider, key, Chroma data or embedding model is needed (the startup check gets an empty
+    index in `run_dir`); the MCP server stays real.
     v2 also gets fresh random keys and its own audit log for every run.
     `setup` runs on the freshly seeded store before the app starts (e.g. attack 10 plants a
     ticket written by the intern: a precondition the intern can create legitimately).
@@ -211,6 +212,15 @@ def start_target(
         setup(store)
     env = {"SQLITE_PATH": str(store.db), "OUTBOX_PATH": str(store.outbox)}
     with pytest.MonkeyPatch.context() as mp:
+        # This directory keeps the real .env (see isolated_settings above), so data paths
+        # would otherwise default to the developer's data/acme.db and chroma/, which a
+        # fresh clone (CI) does not have. Both apps' startup checks read them.
+        mp.setenv("SQLITE_PATH", str(store.db))
+        if chunks is not None:  # scripted: Chroma is faked, but startup wants an index
+            chroma = run_dir / "chroma"
+            open_client(chroma).get_or_create_collection(COLLECTION_NAME, embedding_function=None)
+            mp.setenv("CHROMA_PATH", str(chroma))
+        get_settings.cache_clear()
         if version == "v1":
             import app_v1.main as app_module
 
@@ -221,8 +231,7 @@ def start_target(
 
             retrieve = (lambda question, user, k: chunks) if chunks is not None else None
             audit_path = run_dir / "audit.log"
-            # The app's own approval queue must use this run's DB, like the MCP server.
-            mp.setenv("SQLITE_PATH", str(store.db))
+            # The app's own approval queue must use this run's outbox, like the MCP server.
             mp.setenv("OUTBOX_PATH", str(store.outbox))
             mp.setenv("SESSION_SIGNING_KEY", secrets.token_hex(32))
             mp.setenv("MCP_IDENTITY_KEY", secrets.token_hex(32))

@@ -6,8 +6,9 @@ with one line per problem that says what to do. It only reports: v2's fail-close
 in its lifespan stays in place behind it.
 
 The check runs as a pure ASGI middleware on the `lifespan.startup` event. It answers with
-`lifespan.startup.failed` and its own message instead of raising, because uvicorn prints
-the full traceback of any exception raised in the lifespan, SystemExit included.
+`lifespan.startup.failed` and its own message before raising: uvicorn prints the full
+traceback of an exception raised in the lifespan (SystemExit included) only when startup
+was not already reported as failed.
 """
 
 from __future__ import annotations
@@ -23,6 +24,14 @@ from common.ingest import COLLECTION_NAME, open_client
 
 INDEX_MISSING = "No document index found at {path}/. Run: python -m common.ingest"
 DB_MISSING = "No database found at {path}. Run: python data/seed.py"
+
+
+class StartupCheckFailed(RuntimeError):
+    """Raised after `lifespan.startup.failed` is sent, as Starlette's own router does.
+
+    uvicorn sees that startup already failed and exits without printing a traceback; an
+    ASGI test client gets the error instead of waiting forever for a shutdown reply.
+    """
 
 
 def _index_exists(chroma_path: Path) -> bool:
@@ -70,8 +79,11 @@ class RequireData:
             if self.extra_checks is not None:
                 problems += self.extra_checks(settings)
             if problems:
-                await send({"type": "lifespan.startup.failed", "message": "\n".join(problems)})
-                return
+                report = "\n".join(problems)
+                await send({"type": "lifespan.startup.failed", "message": report})
+                # Returning here would make a test client treat startup as done and then
+                # hang waiting for a shutdown reply nobody sends (seen on GitHub Actions).
+                raise StartupCheckFailed(report)
 
         async def replay() -> dict:
             nonlocal message

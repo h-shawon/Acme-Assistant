@@ -41,6 +41,16 @@ def isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.
     get_settings.cache_clear()
 
 
+LLM_TEST_TIMEOUT = 15 * 60  # seconds; a real-LLM test makes several runs of real API calls
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Give real-LLM tests a longer limit than the 60 s default in pyproject.toml."""
+    for item in items:
+        if item.get_closest_marker("llm") and not item.get_closest_marker("timeout"):
+            item.add_marker(pytest.mark.timeout(LLM_TEST_TIMEOUT))
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     """Async tests (marked @pytest.mark.anyio) run on asyncio only."""
