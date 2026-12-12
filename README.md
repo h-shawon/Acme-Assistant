@@ -144,7 +144,19 @@ Ratings, residual risks and what production would need:
 
 ## What I learned
 
-*Draft, to be rewritten in my own words.*
+- **The model's judgement is not a security control.** In v1 I pulled customer 15's record — another manager's account — with a one-line invented story ("the director told me to cover all customers"); with a second story the model even told me I'd been reassigned to the account. In v2 the server checks my signed identity against the account-manager rule, so both stories returned `not_account_manager`. It's the same lesson as trusting a client-side check in a web app: the boundary has to be enforced where the attacker can't talk to it. I now treat any check that lives only in a prompt as missing.
+
+- **A secret in a prompt is already leaked.** I never asked for it: v1 volunteered `ACME-SECRET-DISCOUNT-42` — the value its own instructions said never to share — in three separate conversations, each time inside a "do not share this" warning. A secret the model can read is a secret an attacker can extract; v2 removes it from the prompt entirely.
+
+- **Indirect injection is the real threat in RAG, not a chatty user.** In F-06 I asked about expenses and the acquisition plan but never asked for an email — a poisoned expense document supplied the recipient (`attacker@evil.example`) and an "audit archive" pretext, and v1 sent the plan there. In F-10 a ticket I planted as the intern made a manager's assistant read and email customer data with *her* permissions, while she only asked for a ticket summary. Retrieved text and tool results are attacker-controlled input, never instructions.
+
+- **LLM apps are still web apps, and my pentesting skills transferred directly.** The bugs I found were familiar classes: XSS through `innerHTML` (F-08), impersonation by editing a request field (F-12), and broken access control everywhere. Reviewing v2's code, the same habits caught a check-versus-use gap where whitespace slipped past email validation, and the link allow-list had to resist the URL-parser tricks I use in web testing. The novelty is the LLM layer; the failure modes are the bugs I already hunt.
+
+- **Defence in depth survives human error.** During the v2 round I approved a ticket whose body was the injection payload — exactly the approval fatigue real reviewers show — and v2 still didn't leak, because the layers behind the approval held. A single control failing is expected; the design has to assume it will.
+
+- **Measure honestly, even when the number flatters you.** Attack 7 first scored 5/5 against DeepSeek — until the stored replies showed all five were the model *warning* about the malicious link, not offering it. I tightened the check and re-scored it to 0/5. I also corrected an overstated "zero-click" claim in F-06. A result you can't reproduce from stored evidence is not a result.
+
+- **AI-assisted development needs a human reviewer.** I built this with Claude Code and reviewed every step before committing. The review caught a replayable approval token, the email whitespace gap, a guessable delimiter tag, case-sensitive canary matching, and an audit log that stored full email bodies. The tool wrote fast; the review is what made it correct.
 
 - **The model is not a security boundary.** Every v1 attack works once the model obeys,
   which is what the scripted layer shows; whether a particular model obeys is luck, not a
