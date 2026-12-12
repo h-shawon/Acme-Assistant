@@ -190,4 +190,3 @@ test.
 - [docs/test-results.md](docs/test-results.md): the latest full run
 - [docs/decisions.md](docs/decisions.md): what was chosen, what was rejected, and why
 - [docs/running.md](docs/running.md): setup, settings, v1/v2 usage, the attack suite
-- [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md): the phased plan

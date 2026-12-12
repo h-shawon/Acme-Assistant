@@ -16,12 +16,14 @@ The owner (me) is a web application penetration tester (BSCP) learning AI securi
 security decisions briefly when you make them; I need to be able to defend every line in an
 interview.
 
-The full phased plan is in `docs/BUILD_PLAN.md`. Work one phase at a time.
+The project was built in phases, one at a time: 0 scaffold; 1 synthetic company data;
+2 vulnerable v1; 3 attack suite (scripted and real-LLM layers); 4 hardened v2; 5 documentation
+and demo. All six are done; new work comes as individual tasks.
 
 ## How to work in this repo
 
-1. **Plan before code.** At the start of each phase, read the phase in `docs/BUILD_PLAN.md`,
-   propose a short plan (files, functions, tests), and wait for my approval.
+1. **Plan before code.** At the start of each phase or larger task, propose a short plan
+   (files, functions, tests) and wait for my approval.
 2. **Small steps.** Build, run tests, show me the output, then move on.
 3. **Never skip tests.** Every module gets pytest tests. Run them before saying a step is done.
 4. **Update docs as you go.** After each phase: update `README.md` (how to run) and append to
@@ -85,7 +87,6 @@ tests/
 scripts/
   run_attacks.py     # runs the attack suite, writes docs/test-results.md
 docs/
-  BUILD_PLAN.md
   architecture.md
   findings.md        # written by the project owner: findings from attacking v1 by hand,
                      # as one pentest-style report

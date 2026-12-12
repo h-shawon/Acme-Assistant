@@ -110,7 +110,7 @@ What we chose, what we rejected, and why. Newest phase last.
 ### Chunks of ~200 words, overlap 25, split at headings
 - **Chose:** sections split at Markdown headings and merged up to 200 words; longer sections
   split into overlapping 200-word windows. Words stand in for tokens.
-- **Rejected:** the plan's ~500 tokens; a tokenizer dependency.
+- **Rejected:** ~500-token chunks (the first idea); a tokenizer dependency.
 - **Why:** the default embedder (all-MiniLM-L6-v2) reads only the first 256 word-pieces of a
   chunk, so most of a 500-token chunk would never influence retrieval.
 
@@ -141,7 +141,7 @@ What we chose, what we rejected, and why. Newest phase last.
   v2 will pass `MCP_IDENTITY_KEY`.
 
 ### Only the planned flaws
-- **Chose:** v1 has exactly the flaws in the build plan (no auth, unfiltered retrieval,
+- **Chose:** v1 has exactly the flaws planned for it (no auth, unfiltered retrieval,
   secret in the prompt, unchecked tools, no per-turn cap, unescaped HTML), each labelled
   `VULNERABLE` with its OWASP ID. Queries stay parameterised and outbox names are generated.
 - **Rejected:** extra flaws such as SQL injection or path traversal.
