@@ -557,3 +557,18 @@ What we chose, what we rejected, and why. Newest phase last.
   history follows it).
 - **Why:** two files would repeat the same findings and drift apart. **Rejected:** keeping
   `findings-raw.md` next to a separate `findings.md` report.
+
+### CI hang: tests must not depend on local data, and a failed startup must raise
+On GitHub Actions the offline suite hung until the 15-minute job timeout. The first test to
+start an app, `test_approved_ticket_is_owned_by_the_requester_not_the_models_choice`
+(`tests/attacks/test_approval_flow.py`), never finished. The attack and functional suites keep
+the real `.env` for the real-LLM layer, so their data paths fell back to the developer's
+`chroma/` and `data/acme.db`; a fresh clone has neither, so the startup check failed. The check
+then returned after sending `lifespan.startup.failed`, so Starlette's TestClient treated startup
+as done and waited forever for a shutdown reply. **Chose:** raise after reporting the failure, as
+Starlette's own router does (uvicorn still prints only the clean message); give each test run
+its own DB path and, in the scripted layer, an empty index; add pytest-timeout (60 s per test,
+15 min for real-LLM tests) and a regression test. **Why:** a hang names no test and burns the
+whole job; tests that pass only on the author's machine prove nothing. Reproduced in a fresh
+clone with no network, empty HOME, no `.env` and stdin closed, where it now passes in under a
+minute. **Rejected:** only raising the CI timeout, or committing a test index.
